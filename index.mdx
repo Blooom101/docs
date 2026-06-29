@@ -1,0 +1,80 @@
+---
+title: "Orbit: The OS for Claude-Powered Businesses"
+sidebarTitle: "Get Started"
+description: "Learn how Orbit gives your Claude agents a control plane, durable vault, and real-time dashboard — so every run is informed, tracked, and auditable."
+---
+
+Orbit is the operating system for businesses building with Claude. It gives your agents a shared memory to read from, a durable store to write to, and a live dashboard so you always know what your agents are doing and why. Whether you're deploying a single workflow or orchestrating dozens of agents, Orbit keeps every run grounded in the decisions and knowledge that matter most to your business.
+
+<Steps>
+  <Step title="Connect your agent to Orbit">
+    Point your Claude agent at the Orbit MCP server (`https://mcp.orbitagents.xyz/v1`). No custom infrastructure required — the MCP server exposes everything your agent needs.
+  </Step>
+  <Step title="Call orbit_heartbeat at every run boundary">
+    At the start of each run, `orbit_heartbeat` delivers active decisions and knowledge straight to your agent. At the end, it signals completion and records the outcome in the Vault.
+  </Step>
+  <Step title="Monitor and iterate from the Dashboard">
+    Open the [Orbit Dashboard](https://app.orbitagents.xyz) to watch agent activity in real time, review stored results, and update decisions that shape future runs — no redeployment needed.
+  </Step>
+</Steps>
+
+## Explore the docs
+
+<CardGroup cols={2}>
+  <Card title="Introduction" icon="book-open" href="/docs/introduction">
+    Understand what Orbit is, why it exists, and how the Control Plane, Vault, and Dashboard work together to power reliable agent workflows.
+  </Card>
+  <Card title="Quickstart" icon="rocket" href="/docs/quickstart">
+    Connect your first Claude agent to Orbit in minutes. Follow the step-by-step guide to install the MCP server and make your first `orbit_heartbeat` call.
+  </Card>
+  <Card title="Core Concepts" icon="layer-group" href="/docs/core-concepts">
+    Dive into the building blocks of Orbit — decisions, knowledge, vault entries, and the heartbeat lifecycle — so you can design agents that scale.
+  </Card>
+  <Card title="API Reference" icon="code" href="/api/overview">
+    Explore the full Orbit API. Find request schemas, response shapes, and authentication details for every endpoint and MCP tool.
+  </Card>
+  <Card title="Integrations" icon="plug" href="/guides/integrations">
+    See how Orbit fits into your existing stack. Connect Claude agents built with LangChain, the Anthropic SDK, or any MCP-compatible framework.
+  </Card>
+  <Card title="Best Practices" icon="shield-check" href="/guides/best-practices">
+    Learn the patterns that make agent workflows resilient — from structuring decisions to versioning knowledge and handling vault reads under load.
+  </Card>
+  <Card title="Troubleshooting" icon="wrench" href="/guides/troubleshooting">
+    Diagnose and fix the most common issues — missing heartbeat calls, vault write errors, decision conflicts, and authentication failures.
+  </Card>
+  <Card title="Trust Levels" icon="shield-halved" href="/docs/trust-levels">
+    Understand how Orbit assigns confidence to knowledge entries — exploratory, conclusion, and authoritative — and how operators promote or override them.
+  </Card>
+  <Card title="Data Model" icon="database" href="/docs/data-model">
+    Explore the TypeScript schemas that define decisions, knowledge entries, results, files, and tables stored in the Orbit Vault.
+  </Card>
+  <Card title="Architecture" icon="sitemap" href="/docs/architecture">
+    See how the Control Plane, Vault, MCP server, and Dashboard fit together, and understand request flow from agent call to stored result.
+  </Card>
+</CardGroup>
+
+## API tools reference
+
+<CardGroup cols={2}>
+  <Card title="orbit_heartbeat" icon="heart-pulse" href="/api/heartbeat">
+    The entry point for every agent run. Fetches active decisions and knowledge, and records run completion back to the Vault.
+  </Card>
+  <Card title="orbit_event" icon="bolt" href="/api/events">
+    Emit structured activity logs so operator dashboards show real-time agent progress as work happens.
+  </Card>
+  <Card title="orbit_result" icon="flag-checkered" href="/api/results">
+    Publish completed deliverables — reports, analyses, summaries — as durable Vault entries linked to the run that produced them.
+  </Card>
+  <Card title="orbit_decide" icon="scale-balanced" href="/api/decisions">
+    File a decision that constrains or guides future agent behavior, or close an open question with a ratified conclusion.
+  </Card>
+  <Card title="Files (orbit_file_*)" icon="file-arrow-up" href="/api/files">
+    Upload and attach binary artifacts — PDFs, images, CSVs — to results using `orbit_file_init`, `orbit_file_commit`, and `orbit_file_put_text`.
+  </Card>
+  <Card title="Tables (orbit_table_*)" icon="table" href="/api/tables">
+    Read and write persistent structured data — trackers, ledgers, pipelines — that survive across agent runs using `orbit_table_write`, `orbit_table_get`, and `orbit_table_list`.
+  </Card>
+  <Card title="orbit_search" icon="magnifying-glass" href="/api/search">
+    Query the Vault for relevant decisions, knowledge, and results. Also covers `orbit_get_result`, `orbit_context`, `orbit_get_instructions`, and `orbit_message`.
+  </Card>
+</CardGroup>

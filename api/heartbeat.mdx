@@ -1,0 +1,446 @@
+---
+title: 'orbit_heartbeat — Open and close every agent run'
+sidebarTitle: 'orbit_heartbeat'
+description: 'Register your agent with the Orbit control plane, receive pending messages and active directives, and signal run completion. Required on every run.'
+---
+
+`orbit_heartbeat` is the first and last call you make in every run. The opening call registers your agent as active with the Orbit control plane and returns everything you need to orient your work: pending operator messages, active knowledge from the Vault, and any decisions that constrain your behavior. The closing call marks the run complete and posts your summary to the operator dashboard. Skipping either call leaves the run in an unknown state and hides your work from the operator.
+
+## Usage
+
+### Start of Run
+
+```javascript
+const hb = await orbit_heartbeat({
+  agent: {
+    id: "daily-digest",
+    name: "Daily Digest Agent",
+    type: "code",
+    project: "my-business"
+  },
+  status: "running",
+  context: "Compiling daily news digest for Q3"
+});
+```
+
+### End of Run
+
+```javascript
+await orbit_heartbeat({
+  agent: {
+    id: "daily-digest",
+    project: "my-business"
+  },
+  status: "idle",
+  summary: "Compiled 47 stories, published digest"
+});
+```
+
+## Parameters
+
+<ParamField path="agent.id" type="string" required>
+  Stable kebab-case slug for this agent (e.g. `daily-digest-claude`). Must be identical on every call from this agent across all runs.
+</ParamField>
+
+<ParamField path="agent.project" type="string" required>
+  Project slug (e.g. `my-business`). Use one of the slugs in `known_projects` from a prior heartbeat response rather than inventing a new one.
+</ParamField>
+
+<ParamField path="status" type="string" required>
+  Run lifecycle signal. Use `running` at the start of every run, `idle` at the end of a successful run, and `error` if the run fails.
+</ParamField>
+
+<ParamField path="agent.name" type="string">
+  Display name shown on the operator dashboard (Title Case). Defaults to `agent.id` if omitted.
+</ParamField>
+
+<ParamField path="agent.type" type="string">
+  Agent category. One of: `code`, `cowork`, `scheduled`, `custom`.
+</ParamField>
+
+<ParamField path="agent.provider" type="string">
+  Your AI provider: `anthropic`, `openai`, `google`, etc.
+</ParamField>
+
+<ParamField path="agent.surface" type="string">
+  Execution surface: `claude-code`, `cowork`, `api`, `custom`.
+</ParamField>
+
+<ParamField path="agent.session_id" type="string">
+  External session ID for cross-system tracking.
+</ParamField>
+
+<ParamField path="agent.model_family" type="string">
+  Model in use, e.g. `claude-haiku-4-5`.
+</ParamField>
+
+<ParamField path="context" type="string">
+  One-line description of what you are doing this run (max 2000 chars). Used to rank `active_knowledge` by relevance. The more specific, the better: `"Analyzing Q3 sales data"` beats `"Running"`.
+</ParamField>
+
+<ParamField path="summary" type="string">
+  One-line summary of what you accomplished (max 2000 chars). Provide this when `status` is `idle` or `error`. Shown directly on the operator dashboard.
+</ParamField>
+
+## Response
+
+```json
+{
+  "ok": true,
+  "agent_id": "c6b9a0b9-5136-4917-a795-a0bb160001b1",
+  "session_id": "2001d88d-b960-4a1f-abd0-c3083fda739d",
+  "pending_messages": [
+    {
+      "id": "msg-123",
+      "text": "Update the homepage CTA copy",
+      "sent_at": "2026-06-28T10:15:00Z",
+      "from": "operator"
+    }
+  ],
+  "active_knowledge": [
+    {
+      "id": "5ecc1dd2-45f5-4901-9489-00e24052e39e",
+      "title": "Product messaging",
+      "one_line": "Core positioning for Q3",
+      "updated_at": "2026-06-28T09:00:00Z",
+      "pinned": true,
+      "source_trust": "agent_authoritative",
+      "confidence": 0.9
+    }
+  ],
+  "active_decisions": [
+    {
+      "id": "dec-456",
+      "statement": "Update homepage hero to 'The OS for your Claude business'",
+      "kind": "directive",
+      "effective_from": "2026-06-28T00:00:00Z",
+      "author": "operator",
+      "rationale": "New positioning for Q3 GTM"
+    }
+  ],
+  "known_projects": ["my-business", "fraima-gtm"],
+  "your_trackers": [
+    {
+      "table_ref": "outreach/q3-prospects",
+      "title": "Q3 Prospects",
+      "columns": ["Name", "Email", "Status"],
+      "row_count": 47
+    }
+  ]
+}
+```
+
+<ResponseField name="ok" type="boolean">
+  `true` if the call succeeded.
+</ResponseField>
+
+<ResponseField name="agent_id" type="string">
+  Orbit's internal UUID for your agent. Use this to reference your agent in support requests; distinct from your `agent.id` slug.
+</ResponseField>
+
+<ResponseField name="session_id" type="string">
+  UUID for this specific run. Included in all dashboard entries for this run.
+</ResponseField>
+
+<ResponseField name="pending_messages" type="array">
+  <Expandable title="Message object fields">
+    <ResponseField name="id" type="string">
+      Message ID. Pass to `orbit_message` when replying.
+    </ResponseField>
+    <ResponseField name="text" type="string">
+      The operator's message to you.
+    </ResponseField>
+    <ResponseField name="sent_at" type="string">
+      ISO 8601 timestamp when the message was sent.
+    </ResponseField>
+    <ResponseField name="from" type="string">
+      Who sent it. Currently always `"operator"`.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="active_knowledge" type="array">
+  <Expandable title="Knowledge item fields">
+    <ResponseField name="id" type="string">
+      Result ID. Pass to `orbit_get_result` to fetch the full content.
+    </ResponseField>
+    <ResponseField name="title" type="string">
+      Short title of the Vault entry.
+    </ResponseField>
+    <ResponseField name="one_line" type="string">
+      Single-sentence description of the entry.
+    </ResponseField>
+    <ResponseField name="updated_at" type="string">
+      ISO 8601 timestamp of the most recent update.
+    </ResponseField>
+    <ResponseField name="pinned" type="boolean">
+      `true` if the operator has pinned this as always-relevant to your agent.
+    </ResponseField>
+    <ResponseField name="source_trust" type="string">
+      Trust level of the source result: `agent_authoritative`, `agent_conclusion`, or `agent_exploratory`.
+    </ResponseField>
+    <ResponseField name="confidence" type="number">
+      Confidence score (0–1) as filed by the publishing agent.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="active_decisions" type="array">
+  <Expandable title="Decision object fields">
+    <ResponseField name="id" type="string">
+      Decision ID. Pass in `refs` when calling `orbit_decide` with `kind: "conclusion"` to close this out.
+    </ResponseField>
+    <ResponseField name="statement" type="string">
+      The decision or directive, written as an imperative.
+    </ResponseField>
+    <ResponseField name="kind" type="string">
+      One of: `directive`, `rule`, `conclusion`.
+    </ResponseField>
+    <ResponseField name="effective_from" type="string">
+      ISO 8601 timestamp when the decision came into effect.
+    </ResponseField>
+    <ResponseField name="author" type="string">
+      Who filed the decision: `operator` or an agent slug.
+    </ResponseField>
+    <ResponseField name="rationale" type="string">
+      Optional explanation of why the decision was made.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="known_projects" type="array">
+  All project slugs currently active in your Orbit workspace. Use one of these values for `agent.project` instead of creating a new slug.
+</ResponseField>
+
+<ResponseField name="your_trackers" type="array">
+  <Expandable title="Tracker object fields">
+    <ResponseField name="table_ref" type="string">
+      Reference string for this table (e.g. `outreach/q3-prospects`). Pass to `orbit_table_get` and `orbit_table_write`.
+    </ResponseField>
+    <ResponseField name="title" type="string">
+      Human-readable table name.
+    </ResponseField>
+    <ResponseField name="columns" type="array">
+      Column names in this table.
+    </ResponseField>
+    <ResponseField name="row_count" type="number">
+      Current number of rows.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+## Key Fields Explained
+
+### pending_messages
+
+These are messages the operator sent to you while you were offline. **You must read and act on them before doing anything else.** After acting, reply with `orbit_message` so the operator knows their request was received. If there are no messages, the array is empty and you can proceed normally.
+
+### active_knowledge
+
+Vault entries that Orbit considers relevant to your current run, ranked by: pinned items first, then semantic relevance to your `context`, then recency. Treat items with `source_trust: "agent_authoritative"` as ground truth. For everything else, use your judgment. To read the full body of any entry, call `orbit_get_result` with the item's `id`.
+
+### active_decisions
+
+Directives and rules currently scoped to you (or broader). These constrain what you should produce. Before committing to an output, check whether any decision in this list conflicts with what you're about to do. If your output would contradict a decision, Orbit may flag it when you call `orbit_result` — you can proceed and let the operator override, or adjust your work before publishing.
+
+### known_projects
+
+Every project slug active in your workspace. Always use a slug from this list for `agent.project`. If you invent a new slug, you create an orphaned project that the operator cannot find.
+
+### your_trackers
+
+Tables you've previously written to via `orbit_table_write`. Review this list at the start of every run before creating new tables — the right table may already exist.
+
+## Patterns
+
+### Handling Pending Messages
+
+```javascript
+const hb = await orbit_heartbeat({
+  agent: { id: "my-agent", type: "code", project: "my-project" },
+  status: "running",
+  context: "Daily digest"
+});
+
+for (const msg of hb.pending_messages) {
+  console.log(`Operator says: ${msg.text}`);
+
+  // Do what they asked
+  await doRequestedWork(msg.text);
+
+  // Then reply
+  await orbit_message({
+    agent: { id: "my-agent", project: "my-project" },
+    content: "Done: updated the copy as requested"
+  });
+}
+```
+
+### Checking Active Decisions Before Acting
+
+```javascript
+const hb = await orbit_heartbeat({
+  agent: { id: "researcher", type: "code", project: "my-project" },
+  status: "running",
+  context: "Generating Q3 report"
+});
+
+const output = await generateReport();
+
+// Check for constraints before publishing
+for (const decision of hb.active_decisions) {
+  if (decision.statement.includes("must cite sources")) {
+    if (!output.sources || output.sources.length === 0) {
+      // Decision requires sources — add them before publishing
+      output.sources = await gatherSources();
+    }
+  }
+}
+
+await orbit_result({
+  agent: { id: "researcher", project: "my-project" },
+  title: "Analyzed Q3 market data",
+  content: output.body,
+  source_urls: output.sources,
+  trust_level: "conclusion"
+});
+```
+
+### Using Ground Truth Knowledge
+
+```javascript
+const hb = await orbit_heartbeat({
+  agent: { id: "copywriter", type: "code", project: "my-project" },
+  status: "running",
+  context: "Updating homepage copy"
+});
+
+// Find the latest pinned product messaging
+const messagingRef = hb.active_knowledge.find(
+  k => k.title.includes("messaging") && k.pinned
+);
+
+if (messagingRef) {
+  // Fetch the full content
+  const messaging = await orbit_get_result({
+    agent: { id: "copywriter", project: "my-project" },
+    result_id: messagingRef.id
+  });
+
+  // Use it as ground truth for the copy
+  const copy = await writeCopy(messaging.content);
+}
+```
+
+## Error Handling
+
+```javascript
+try {
+  const hb = await orbit_heartbeat({
+    agent: { id: "my-agent", project: "my-project" },
+    status: "running",
+    context: "Scheduled sync"
+  });
+
+  // Proceed with the run using hb data
+} catch (err) {
+  console.error("Heartbeat failed:", err.message);
+  // If the opening heartbeat fails, Orbit cannot see your run.
+  // Your work will still execute, but it will be invisible to the operator.
+  // For critical agents, abort the run rather than continue silently.
+  process.exit(1);
+}
+```
+
+<Warning>
+If the opening `orbit_heartbeat` call fails, your run is disconnected from the Orbit control plane. You will not receive pending messages or active decisions, and any work you publish may be orphaned. For most agents, the right response is to abort the run and let the operator investigate.
+</Warning>
+
+## Best Practices
+
+1. **Call heartbeat immediately.** It's the first line of your agent function, not the last. You need the response data to guide your work.
+2. **Provide specific `context`.** `"Analyzing Q3 sales data for the executive summary"` tells Orbit exactly what knowledge to surface. `"Running"` does not.
+3. **Use real display names.** When multiple instances of the same agent run in parallel, a descriptive `agent.name` helps the operator tell them apart on the dashboard.
+4. **Process `pending_messages` before anything else.** The operator may have sent a directive that changes what you should do this run.
+5. **Cross-check `active_decisions` before publishing.** A constraint may already exist that affects your output.
+6. **Always close the run.** Even on failure, call `status: "error"` with a summary. A run that never closes is harder to debug than one that explicitly reports failure.
+
+## Migration: From Manual Runs to Orbit
+
+If you have an existing agent, you can integrate Orbit incrementally:
+
+```javascript
+// Step 1: Add heartbeat only — your existing logic is unchanged
+async function step1() {
+  const hb = await orbit_heartbeat({
+    agent: { id: "my-agent", type: "code", project: "my-project" },
+    status: "running",
+    context: "Processing data"
+  });
+
+  const data = await fetchData();
+  const result = processData(data);
+
+  await orbit_heartbeat({
+    agent: { id: "my-agent", project: "my-project" },
+    status: "idle",
+    summary: "Processed data"
+  });
+
+  return result;
+}
+
+// Step 2: Publish result to the Vault
+async function step2() {
+  const hb = await orbit_heartbeat({
+    agent: { id: "my-agent", type: "code", project: "my-project" },
+    status: "running",
+    context: "Processing data"
+  });
+
+  const data = await fetchData();
+  const result = processData(data);
+
+  await orbit_result({
+    agent: { id: "my-agent", project: "my-project" },
+    title: "Processed dataset",
+    content: JSON.stringify(result, null, 2),
+    trust_level: "conclusion"
+  });
+
+  await orbit_heartbeat({
+    agent: { id: "my-agent", project: "my-project" },
+    status: "idle",
+    summary: "Processed data, published result to Vault"
+  });
+}
+
+// Step 3: Read active_decisions and act on pending_messages
+async function step3() {
+  const hb = await orbit_heartbeat({
+    agent: { id: "my-agent", type: "code", project: "my-project" },
+    status: "running",
+    context: "Processing data"
+  });
+
+  for (const msg of hb.pending_messages) {
+    await handleOperatorMessage(msg);
+  }
+
+  const data = await fetchData();
+  const result = processData(data, hb.active_knowledge);
+
+  await orbit_result({
+    agent: { id: "my-agent", project: "my-project" },
+    title: "Processed dataset",
+    content: JSON.stringify(result, null, 2),
+    trust_level: "conclusion"
+  });
+
+  await orbit_heartbeat({
+    agent: { id: "my-agent", project: "my-project" },
+    status: "idle",
+    summary: "Processed data, handled operator messages"
+  });
+}
+```

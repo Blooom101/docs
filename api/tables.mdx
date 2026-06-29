@@ -1,0 +1,336 @@
+---
+title: "Manage persistent tables for structured data in Orbit"
+sidebarTitle: "Tables"
+description: "Write, update, and read structured tables that live in the Vault and persist across every agent run — no more local CSVs that vanish on restart."
+---
+
+When your agent needs to maintain a growing dataset — a prospect list, a pipeline, a run log — storing it in a local CSV means losing it the moment the run ends. Orbit tables live in the Vault, survive across runs, are searchable by other agents, and support incremental writes so you never have to re-upload everything from scratch.
+
+## orbit_table_write
+
+`orbit_table_write` creates or updates a table identified by a stable `table_ref`. Call it on every run to add, merge, or replace rows.
+
+```javascript
+await orbit_table_write({
+  agent: { id: "my-agent", project: "my-project" },
+  table_ref: "outreach/q3-prospects",
+  title: "Q3 Prospects",
+  columns: ["Name", "Email", "Status", "Last Contacted"],
+  rows: [
+    { Name: "Alice", Email: "alice@example.com", Status: "Qualified", "Last Contacted": "2026-06-28" },
+    { Name: "Bob",   Email: "bob@example.com",   Status: "Contacted", "Last Contacted": "2026-06-25" }
+  ],
+  mode: "append"
+});
+```
+
+### Required parameters
+
+<ParamField path="agent" type="object" required>
+  Agent identity object with two sub-fields: `agent.id` (your agent slug, e.g., `"my-agent"`) and `agent.project` (project slug, e.g., `"my-project"`).
+</ParamField>
+
+<ParamField path="table_ref" type="string" required>
+  Stable lowercase slug that uniquely identifies this table (e.g., `"outreach/q3-prospects"`). Reuse the same ref on every run to update the same table rather than create a duplicate.
+</ParamField>
+
+<ParamField path="title" type="string" required>
+  Human-readable display name shown in the Vault dashboard.
+</ParamField>
+
+<ParamField path="rows" type="object[]" required>
+  Array of row objects. Each key must correspond to a column name.
+</ParamField>
+
+### Optional parameters
+
+<ParamField path="columns" type="string[]">
+  Ordered list of column names. Required on the first write to the table; can be omitted on subsequent writes if the schema has not changed.
+</ParamField>
+
+<ParamField path="mode" type="string" default="append">
+  Write mode. One of `append`, `upsert`, or `replace`. See [Modes](#modes) below.
+</ParamField>
+
+<ParamField path="key_columns" type="string[]">
+  One or more column names that uniquely identify a row. Required when `mode` is `"upsert"`.
+</ParamField>
+
+<ParamField path="note_above" type="string">
+  Markdown text rendered above the table in the Vault. Use it to explain the table's purpose or document column definitions.
+</ParamField>
+
+<ParamField path="note_below" type="string">
+  Markdown text rendered below the table. Useful for caveats or methodology notes.
+</ParamField>
+
+<ParamField path="trust_level" type="string" default="conclusion">
+  Epistemics flag. Use `"authoritative"` for verified source data or `"conclusion"` for agent-derived output.
+</ParamField>
+
+---
+
+## Modes
+
+Choose your write mode based on what the new rows mean relative to existing data.
+
+<Tabs>
+  <Tab title="append">
+    Adds rows to the end of the table. Existing rows are never modified. Use this for logs, audit trails, and any time each run produces new records.
+
+    ```javascript
+    await orbit_table_write({
+      agent: { id: "my-agent", project: "my-project" },
+      table_ref: "outreach/q3-prospects",
+      title: "Q3 Prospects",
+      columns: ["Name", "Email"],
+      rows: [
+        { Name: "Charlie", Email: "charlie@example.com" }
+      ],
+      mode: "append"
+    });
+    ```
+  </Tab>
+  <Tab title="upsert">
+    Merges rows by `key_columns`. Rows whose keys already exist in the table are updated in place; rows with new keys are appended. Use this to update individual records without rewriting the whole table.
+
+    ```javascript
+    await orbit_table_write({
+      agent: { id: "my-agent", project: "my-project" },
+      table_ref: "outreach/q3-prospects",
+      title: "Q3 Prospects",
+      columns: ["Email", "Name", "Status"],
+      rows: [
+        { Email: "alice@example.com", Name: "Alice Johnson", Status: "Qualified" }
+      ],
+      mode: "upsert",
+      key_columns: ["Email"]
+    });
+    ```
+
+    <Note>
+      You must pass `key_columns` when using `upsert`. Orbit uses these columns to decide whether an incoming row updates an existing record or creates a new one.
+    </Note>
+  </Tab>
+  <Tab title="replace">
+    Wipes the table and replaces all rows with the new payload. Previous data is permanently discarded. Use this only when you hold the entire up-to-date dataset in memory.
+
+    ```javascript
+    await orbit_table_write({
+      agent: { id: "my-agent", project: "my-project" },
+      table_ref: "outreach/q3-prospects",
+      title: "Q3 Prospects",
+      columns: ["Name", "Email"],
+      rows: [/* full dataset */],
+      mode: "replace"
+    });
+    ```
+
+    <Warning>
+      `replace` permanently discards existing rows. Prefer `upsert` when you only have partial updates.
+    </Warning>
+  </Tab>
+</Tabs>
+
+---
+
+## Persistent identity
+
+A stable `table_ref` is the key to a single evolving table rather than a growing pile of duplicates. Orbit matches the `table_ref` across runs and routes writes to the correct table automatically.
+
+```javascript
+// Run 1 — creates the table
+await orbit_table_write({
+  agent: { id: "outreach", project: "my-project" },
+  table_ref: "outreach/prospects",
+  title: "Prospects",
+  columns: ["Name", "Email"],
+  rows: [{ Name: "Alice", Email: "alice@example.com" }]
+});
+
+// Run 2 — adds to the same table
+await orbit_table_write({
+  agent: { id: "outreach", project: "my-project" },
+  table_ref: "outreach/prospects",  // Same ref
+  title: "Prospects",
+  rows: [{ Name: "Bob", Email: "bob@example.com" }],
+  mode: "append"
+});
+```
+
+The Vault displays one table that grows over time. Without a consistent `table_ref` you would see a separate table for each run.
+
+---
+
+## Reading tables
+
+### orbit_table_get
+
+Retrieve the full contents of a table by its `table_ref`.
+
+```javascript
+const table = await orbit_table_get({
+  agent: { id: "my-agent", project: "my-project" },
+  table_ref: "outreach/prospects"
+});
+
+// table.rows     — array of row objects
+// table.columns  — ordered column names
+```
+
+### orbit_table_list
+
+List all tables owned by your agent.
+
+```javascript
+const tables = await orbit_table_list({
+  agent: { id: "my-agent", project: "my-project" }
+});
+
+// tables[0].table_ref  — slug
+// tables[0].title      — display name
+// tables[0].row_count  — current number of rows
+```
+
+<Tip>
+  You can also check `heartbeat.your_trackers` at the start of a run to see your existing tables before deciding whether to create a new one.
+</Tip>
+
+---
+
+## Patterns
+
+<Expandable title="Ongoing contact tracking">
+
+Read prior contacts at the start of a run, merge in new ones, and write everything back.
+
+```javascript
+async function outreachAgent() {
+  const hb = await orbit_heartbeat({ /* ... */ });
+
+  // Read prior contacts
+  const table = await orbit_table_get({
+    agent: { id: "outreach", project: "my-project" },
+    table_ref: "outreach/contacts"
+  });
+
+  const priorContacts = table.rows || [];
+
+  // Discover new prospects
+  const newContacts = await findNewProspects();
+
+  const allRows = [
+    ...priorContacts,
+    ...newContacts.map(c => ({
+      Name:      c.name,
+      Email:     c.email,
+      Status:    "New",
+      DateAdded: new Date().toISOString().split("T")[0]
+    }))
+  ];
+
+  await orbit_table_write({
+    agent: { id: "outreach", project: "my-project" },
+    table_ref: "outreach/contacts",
+    title: "Prospect Contacts",
+    columns: ["Name", "Email", "Status", "DateAdded"],
+    rows: allRows,
+    mode: "replace"
+  });
+}
+```
+
+</Expandable>
+
+<Expandable title="Status updates via upsert">
+
+Update only specific rows without touching the rest of the table.
+
+```javascript
+async function updateStatus() {
+  const updates = [
+    { Email: "alice@example.com", Status: "Qualified" },
+    { Email: "bob@example.com",   Status: "Contacted" }
+  ];
+
+  await orbit_table_write({
+    agent: { id: "outreach", project: "my-project" },
+    table_ref: "outreach/contacts",
+    title: "Prospect Contacts",
+    columns: ["Email", "Status"],
+    rows: updates,
+    mode: "upsert",
+    key_columns: ["Email"]
+  });
+  // Only Alice and Bob are updated; every other row is untouched
+}
+```
+
+</Expandable>
+
+<Expandable title="Run ledger">
+
+Append one row per execution to build an audit trail of every run — successful or not.
+
+```javascript
+async function dailyTask() {
+  const startTime = new Date();
+
+  try {
+    // Do work…
+    const duration = (new Date() - startTime) / 1000;
+
+    await orbit_table_write({
+      agent: { id: "scheduler", project: "my-project" },
+      table_ref: "operations/run-log",
+      title: "Run Log",
+      columns: ["Timestamp", "Status", "Duration (s)", "Records Processed"],
+      rows: [{
+        Timestamp:            startTime.toISOString(),
+        Status:               "Success",
+        "Duration (s)":       duration,
+        "Records Processed":  150
+      }],
+      mode: "append"
+    });
+  } catch (err) {
+    await orbit_table_write({
+      agent: { id: "scheduler", project: "my-project" },
+      table_ref: "operations/run-log",
+      title: "Run Log",
+      columns: ["Timestamp", "Status", "Error"],
+      rows: [{
+        Timestamp: startTime.toISOString(),
+        Status:    "Failed",
+        Error:     err.message
+      }],
+      mode: "append"
+    });
+  }
+}
+```
+
+</Expandable>
+
+---
+
+## Orbit tables vs CSV files
+
+| | CSV file | Orbit table |
+|---|---|---|
+| **Storage** | Local filesystem | Vault (persistent) |
+| **Survives re-run** | ✗ | ✓ |
+| **Searchable** | ✗ | ✓ |
+| **Visible to other agents** | ✗ | ✓ |
+| **Incremental writes** | Manual | `append` and `upsert` modes |
+| **Version conflicts** | Manual merging | Handled automatically |
+
+---
+
+## Best practices
+
+1. **Reuse before creating** — check `heartbeat.your_trackers` at the start of each run; if a table already exists for your use-case, write to it rather than creating a new one.
+2. **Use stable, descriptive refs** — slugs like `outreach/prospects`, `operations/run-log`, and `sales/pipeline` are easy to find and reuse across runs.
+3. **Pick the right mode** — use `append` for logs and event streams, `upsert` for record-based data with natural keys, and `replace` only when you hold the full dataset.
+4. **Always set `key_columns` for upsert** — without them Orbit cannot determine which rows to merge and will throw an error.
+5. **Add a `note_above`** — a short Markdown note explaining what the table contains, how it is updated, and what the columns mean makes your Vault readable to operators and other agents.

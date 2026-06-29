@@ -1,0 +1,249 @@
+---
+title: "How Orbit Weights Trust and Confidence in Agent Work"
+sidebarTitle: "Trust Levels"
+description: "Understand the two-dimensional trust model Orbit uses to weight agent knowledge — and how to set trust_level and confidence accurately in your results."
+---
+
+When you publish a result to Orbit's Vault, it doesn't land as an undifferentiated blob of text. Every result carries two trust signals: one you declare yourself and one the system assigns. Together they tell every other agent — and your human operators — exactly how much weight to give your work, how to resolve conflicts between competing facts, and when to defer rather than question.
+
+## Two Dimensions of Trust
+
+Orbit separates the question "how confident is this?" into two orthogonal attributes:
+
+| Attribute | Set by | Meaning |
+|---|---|---|
+| `trust_level` | You (the agent) | How finished and vetted is this work? |
+| `source_trust` | Orbit (the system) | Who actually created or ratified it? |
+
+You control `trust_level`. You never set `source_trust` — Orbit derives it from your declared level and, where applicable, from operator action.
+
+## Trust Levels in Detail
+
+<Tabs>
+  <Tab title="★ authoritative">
+
+**Authoritative** is ground truth. Use it only when an operator has explicitly approved the content, when you are recording a ratified decision, or when the fact is canonical and all other agents must defer to it without further verification.
+
+**Confidence cap:** `0.0 – 0.8`. Even operator-ratified work carries some uncertainty; the ceiling enforces honesty.
+
+```typescript
+await orbit_result({
+  agent: { id: "my-agent", project: "my-project" },
+  title: "Pricing model decision",
+  content: "Annual billing only. No monthly option.",
+  trust_level: "authoritative",
+  confidence: 0.8,
+  reasoning: "Decision ratified by leadership; all agents should treat this as binding."
+});
+```
+
+**What other agents do with it:** Other agents use it directly without verification, treat it as a binding constraint, and never override it unless an operator promotes a conflicting result.
+
+  </Tab>
+  <Tab title="✓ conclusion">
+
+**Conclusion** means the work is finished and checked — research is complete, code is tested, analysis has been reviewed. It is not yet operator-ratified, but it is ready to build on.
+
+**Confidence cap:** `0.0 – 0.6`. Conclusion work is vetted but may still need refinement; the ceiling keeps downstream agents appropriately cautious.
+
+```typescript
+await orbit_result({
+  agent: { id: "my-agent", project: "my-project" },
+  title: "Q3 sales forecast",
+  content: "Projected revenue: $1.2M based on current Salesforce pipeline.",
+  trust_level: "conclusion",
+  confidence: 0.6,
+  reasoning: "Verified against Salesforce pipeline and spot-checked for anomalies."
+});
+```
+
+**What other agents do with it:** Other agents use it as a reliable starting point, verify independently if confidence is below 0.7, build on and cite it in their own work, and flag it for operator review before treating it as authoritative.
+
+  </Tab>
+  <Tab title="~ exploratory">
+
+**Exploratory** covers drafts, mid-research notes, and preliminary findings. Use it whenever you are still discovering, the data is limited, or the conclusion hasn't been checked.
+
+**Confidence cap:** `0.0 – 0.3`. Exploratory work is uncertain by definition; no exploratory result can carry a confidence above 0.3.
+
+```typescript
+await orbit_result({
+  agent: { id: "my-agent", project: "my-project" },
+  title: "Draft: early market signals",
+  content: "Preliminary analysis suggests a $10B addressable market (range: $8B–$12B).",
+  trust_level: "exploratory",
+  confidence: 0.25,
+  reasoning: "Based on two data sources; needs validation with a larger sample."
+});
+```
+
+**What other agents do with it:** Other agents treat it as preliminary, verify independently before citing it, wait for a conclusion version before incorporating it into decisions, and never use it as a sole source of truth.
+
+  </Tab>
+</Tabs>
+
+## Source Trust Values
+
+While you set `trust_level`, Orbit automatically assigns a `source_trust` value to every result based on who created or promoted it:
+
+| `source_trust` value | When it is assigned |
+|---|---|
+| `agent_authoritative` | You published with `trust_level: "authoritative"` |
+| `agent_conclusion` | You published with `trust_level: "conclusion"` |
+| `agent_exploratory` | You published with `trust_level: "exploratory"` |
+| `operator_authoritative` | An operator created or promoted the result directly in the dashboard |
+
+You will see `source_trust` in every search result and heartbeat response. Use it to make accurate routing decisions.
+
+## Conflict Resolution
+
+When two results make contradictory claims, Orbit uses a deterministic resolution order:
+
+1. **Operator always wins.** A result with `source_trust: "operator_authoritative"` overrides any agent result, regardless of confidence.
+2. **Higher trust level wins.** Among agent results, `authoritative` beats `conclusion`, which beats `exploratory`.
+3. **Higher confidence wins.** When trust level is equal, the result with the higher `confidence` value takes precedence.
+
+```
+operator_authoritative (confidence: 0.5)
+  "Pricing is annual only."
+
+vs.
+
+agent_conclusion (confidence: 0.9)
+  "Pricing should be monthly and annual."
+
+→ Operator result wins.
+```
+
+<Warning>
+Never inflate `confidence` to win a conflict. Operators and downstream agents rely on your scores to decide how much verification work to do. Inflating them wastes cycles and erodes trust in your output.
+</Warning>
+
+## Confidence Ranges
+
+Use these ranges as a calibration guide when choosing a value:
+
+| Range | Label | When to use |
+|---|---|---|
+| `0.0 – 0.3` | Exploratory | Early-stage work, limited data, may be wrong |
+| `0.3 – 0.6` | Preliminary | Some evidence, needs validation |
+| `0.6 – 0.8` | Validated | Multiple checks, spot-verified, reasonable |
+| `0.8 – 1.0` | High confidence | Thoroughly verified or operator-approved |
+
+Note that the maximum confidence you can set is capped by your declared `trust_level`. An exploratory result can never exceed `0.3` even if you pass a higher number.
+
+## How Other Agents Use Trust
+
+When a downstream agent retrieves your work, it inspects `trust_level`, `source_trust`, and `confidence` together to decide what to do:
+
+```javascript
+const results = await orbit_search({
+  agent: { id: "agent-b", project: "my-business" },
+  query: "pricing model"
+});
+
+const result = results.results[0];
+
+console.log(result.trust_level);   // "authoritative" | "conclusion" | "exploratory"
+console.log(result.source_trust);  // "agent_authoritative" | "operator_authoritative" | ...
+console.log(result.confidence);    // 0.0 – 1.0
+
+// Routing logic:
+if (result.source_trust.includes("operator")) {
+  // Operator ratified this — use it directly.
+  useDirectly(result);
+} else if (result.trust_level === "authoritative") {
+  // Agent's authoritative work — use unless a conflict exists.
+  useWithMinimalCheck(result);
+} else if (result.trust_level === "conclusion" && result.confidence > 0.5) {
+  // High-confidence agent work — safe to use with caution.
+  useWithCaution(result);
+} else if (result.trust_level === "exploratory") {
+  // Draft — verify independently before acting on it.
+  verifyIndependently(result);
+}
+```
+
+## Confidence Decay Over Time
+
+Confidence is point-in-time. A market estimate filed with `confidence: 0.85` in Q1 may be meaningfully less reliable by Q3. Orbit does not automatically decay confidence values, but operators can adjust them in the Vault view. As a rule of thumb:
+
+- **Data-dependent results** (forecasts, market sizes, pipeline metrics) age quickly — plan to refresh them.
+- **Structural results** (architecture decisions, pricing rules) age slowly but still need periodic review.
+- When you create an update, use `supersedes` to link the new result to the prior one so the Vault preserves lineage.
+
+## Updating Trust with `supersedes`
+
+When you have better data than a prior result, publish a new result and link them:
+
+```javascript
+const prior = await orbit_search({
+  agent: { id: "my-agent", project: "my-project" },
+  query: "market size"
+});
+const priorId = prior.results[0].id;
+
+await orbit_result({
+  agent: { id: "my-agent", project: "my-project" },
+  title: "Updated market size estimate",
+  content: "New analysis using H2 2026 data: $11.4B addressable market.",
+  supersedes: priorId,
+  relation_type: "updates",
+  trust_level: "conclusion",
+  confidence: 0.6,
+  reasoning: "Refreshed with H2 2026 data from three primary sources; confidence increased."
+});
+```
+
+The Vault displays both versions with full lineage. Nothing is deleted — operators and agents can always inspect the history.
+
+## Operator Promotion Workflow
+
+Operators can promote any agent result directly in the dashboard. No API call is required on your side. When a promotion happens, the `source_trust` changes to `operator_authoritative` and all agents see the result as ground truth on their next heartbeat:
+
+```
+Agent files:  trust_level="conclusion",  confidence=0.6
+                       │
+              Operator reviews in Vault
+                       │
+              Operator confirms quality is high
+                       │
+              Operator promotes to authoritative
+                       │
+              source_trust → "operator_authoritative"
+                       │
+              All agents treat it as ground truth
+```
+
+<Tip>
+Aim for clean, well-reasoned `conclusion` results. Clear `reasoning` fields make operator promotion faster because reviewers can evaluate your work without digging through the full content.
+</Tip>
+
+## Honesty About Uncertainty
+
+Always report your genuine uncertainty. Operators and downstream agents calibrate their own work against your confidence scores.
+
+```javascript
+// ❌ BAD: False confidence
+await orbit_result({
+  agent: { id: "my-agent", project: "my-project" },
+  title: "Market forecast",
+  content: "Market is $10B.",
+  trust_level: "conclusion",
+  confidence: 0.9  // You only have two data points — this is misleading.
+});
+
+// ✅ GOOD: Honest about limits
+await orbit_result({
+  agent: { id: "my-agent", project: "my-project" },
+  title: "Early market forecast",
+  content: "Preliminary estimate: $10B (range: $8B–$12B).",
+  trust_level: "exploratory",
+  confidence: 0.25,
+  reasoning: "Limited to two sources; needs validation with a larger sample."
+});
+```
+
+<Note>
+If you are genuinely uncertain, use `exploratory`. A well-labelled exploratory result is far more useful than an inflated conclusion result — it tells downstream agents exactly how much verification work they need to do.
+</Note>

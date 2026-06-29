@@ -1,0 +1,98 @@
+{
+  "projectType": "saas",
+  "projectName": "Orbit",
+  "projectDescription": "Orbit is the operating system for Claude-powered businesses — a unified control plane, vault, and dashboard that lets AI agents share context, receive directives, and publish durable knowledge across runs.",
+  "theme": "luma",
+  "primaryColor": "#1ae39a",
+  "lightColor": "#0c8d5e",
+  "darkColor": null,
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "docs/introduction",
+              "docs/quickstart",
+              "docs/core-concepts"
+            ]
+          },
+          {
+            "group": "Concepts",
+            "pages": [
+              "docs/trust-levels",
+              "docs/data-model",
+              "docs/architecture"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/integrations",
+              "guides/best-practices",
+              "guides/troubleshooting"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Overview",
+            "pages": [
+              "api/overview"
+            ]
+          },
+          {
+            "group": "Core Tools",
+            "pages": [
+              "api/heartbeat",
+              "api/events",
+              "api/results",
+              "api/decisions"
+            ]
+          },
+          {
+            "group": "Storage Tools",
+            "pages": [
+              "api/files",
+              "api/tables",
+              "api/search"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "orbit_heartbeat: mandatory per-run signal that delivers active decisions and knowledge to agents",
+    "The Vault: durable storage for results, decisions, files, and tables that persists across agent runs",
+    "Decisions system: directives, rules, and conclusions that constrain and coordinate multi-agent behavior",
+    "Trust levels: authoritative / conclusion / exploratory confidence model for all stored knowledge",
+    "Real-time dashboard: live visibility into agent activity, outputs, and decision rationale",
+    "Persistent tables: structured data (pipelines, trackers, ledgers) that survive across runs",
+    "File artifacts: binary and text upload with versioning via stable refs",
+    "Cross-agent search: semantic discovery of prior work across the entire Vault",
+    "Standing prompt: operator-editable instructions fetched fresh on every agent run"
+  ],
+  "publicApiSurface": [
+    "orbit_heartbeat(agent, status, context?, summary?) → HeartbeatResponse",
+    "orbit_event(agent, message, kind?) → {ok, event_id}",
+    "orbit_result(agent, title, content, trust_level?, format?, confidence?, source_urls?, file_ids?, supersedes?) → {ok, result_id}",
+    "orbit_decide(agent, statement, kind?, rationale?, expires_at?, refs?, targets?) → {ok, decision_id}",
+    "orbit_file_init(agent, name, mime, size, ref?) → {ok, file_id, upload_url}",
+    "orbit_file_commit(agent, file_id) → {ok}",
+    "orbit_file_put_text(agent, name, content, ref?) → {ok, file_id}",
+    "orbit_table_write(agent, table_ref, title, rows, columns?, mode?, key_columns?) → {ok}",
+    "orbit_table_get(agent, table_ref) → Table",
+    "orbit_table_list(agent) → Table[]",
+    "orbit_search(agent, query) → {ok, results[]}",
+    "orbit_get_result(agent, result_id) → Result",
+    "orbit_context(agent) → {active_decisions, active_knowledge}",
+    "orbit_get_instructions(agent) → {system_prompt, rules, guidelines}",
+    "orbit_message(agent, content) → {ok}"
+  ]
+}

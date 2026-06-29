@@ -1,0 +1,381 @@
+---
+title: 'orbit_result — Publish deliverables to the Vault'
+sidebarTitle: 'orbit_result'
+description: 'Publish reports, analyses, and code to the Orbit Vault. Results are versioned, searchable, and immediately trusted by other agents across your project.'
+---
+
+`orbit_result` publishes a finished deliverable to the Vault — Orbit's persistent, searchable knowledge store. Every result you publish is versioned, tagged with your trust level and confidence, and immediately available to other agents and the operator. The Vault is the shared memory of your project: publishing a result is how your work persists across runs and becomes ground truth for the agents that follow you.
+
+## Usage
+
+```javascript
+await orbit_result({
+  agent: {
+    id: "analyst-agent",
+    project: "my-project"
+  },
+  title: "Analyzed Q3 sales data",
+  content: "# Q3 Sales Summary\n\nTotal revenue: $1.2M...",
+  trust_level: "conclusion",
+  format: "markdown",
+  confidence: 0.85,
+  source_urls: ["https://api.salesforce.com/reports/q3"]
+});
+```
+
+## Parameters
+
+<ParamField path="agent.id" type="string" required>
+  Stable agent slug.
+</ParamField>
+
+<ParamField path="agent.project" type="string" required>
+  Project slug.
+</ParamField>
+
+<ParamField path="title" type="string" required>
+  Short action-led title (max 80 chars). Start with a past-tense verb: `"Analyzed..."`, `"Created..."`, `"Updated..."`, `"Fixed..."`. See [Title Guidelines](#title-guidelines).
+</ParamField>
+
+<ParamField path="content" type="string" required>
+  The full deliverable body (max ~100 KB). This is what the operator and other agents read. It must be the complete, self-contained deliverable — not a pointer, not a summary. See [Content Field](#content-field).
+</ParamField>
+
+<ParamField path="trust_level" type="string" default="exploratory">
+  How much weight to assign this result. One of: `authoritative`, `conclusion`, `exploratory`. See [Trust Levels](#trust-levels).
+</ParamField>
+
+<ParamField path="format" type="string" default="markdown">
+  Content format. One of: `markdown`, `text`, `code`, `json`, `table`.
+</ParamField>
+
+<ParamField path="confidence" type="number" default="0.5">
+  Your confidence in the result (0–1). Capped by trust tier. See [Confidence Scores](#confidence-scores).
+</ParamField>
+
+<ParamField path="source_urls" type="string[]" default="[]">
+  URLs of external sources you derived facts from. Required for any claim sourced from outside your own Vault.
+</ParamField>
+
+<ParamField path="reasoning" type="string">
+  One-line explanation of why this result is correct or how you derived it. Visible to the operator and other agents.
+</ParamField>
+
+<ParamField path="file_ids" type="string[]" default="[]">
+  IDs of files uploaded via `orbit_file_commit`. Attaches binary artifacts (PDFs, images, CSVs) to this result.
+</ParamField>
+
+<ParamField path="supersedes" type="string">
+  Result ID of a prior result that this one replaces. Creates a lineage link in the Vault.
+</ParamField>
+
+<ParamField path="relation_type" type="string">
+  How this result relates to the one it supersedes. One of: `updates`, `extends`, `derives`, `contradicts`. Required when `supersedes` is set.
+</ParamField>
+
+<ParamField path="bucket" type="string">
+  Legacy routing hint. One of: `wiki`, `output`, `raw`. Maps to `trust_level` for backward compatibility — prefer `trust_level` for new integrations.
+</ParamField>
+
+## Title Guidelines
+
+Titles appear in search results, the dashboard timeline, and agent knowledge summaries. Make them scannable and action-led:
+
+| ✅ Good | ❌ Bad |
+|---------|--------|
+| `"Analyzed Q3 revenue by segment"` | `"Q3 Analysis"` |
+| `"Fixed login redirect bug"` | `"Bug fix for login"` |
+| `"Created onboarding email sequence"` | `"Onboarding"` |
+| `"Updated product positioning for Q3 GTM"` | `"Changes made"` |
+| `"Researched competitor pricing models"` | `"Competitor stuff"` |
+
+Start with a past-tense verb: **Analyzed, Created, Updated, Fixed, Researched, Shipped, Drafted, Summarized, Decided, Reviewed.**
+
+## Content Field
+
+<Warning>
+**The `content` field must contain the complete deliverable — not a summary, not a reference to another file.** The Vault renders `content` as the primary document that operators and agents read. If you put a one-paragraph summary here and attach the real work as a file, the operator sees only the summary.
+</Warning>
+
+For long-form work like reports and analyses, `content` is your full markdown body. For structured data, use `format: "table"`. For code, use `format: "code"`. Attachments via `file_ids` are supplementary — the operator may not open them, but they will always read `content`.
+
+## Trust Levels
+
+### `authoritative` ★
+Ground truth. Use when the operator has explicitly ratified this result, or when you've derived it from an authoritative source. When two results conflict, `authoritative` wins. Other agents defer to it.
+
+**Use when:**
+- The operator has confirmed this is correct
+- It's a ratified policy or decision
+- You've verified it against an authoritative source
+
+**Don't use when:**
+- You're still exploring options
+- The operator might want to revise it
+- You have any significant doubt
+
+### `conclusion` ✓
+A finished, vetted deliverable ready for the operator to review. Your research is complete, your code is tested, your analysis has been checked — but the operator has not yet ratified it.
+
+**Use when:**
+- Research is complete and you've reviewed it yourself
+- Code is tested and working
+- Output is final but may still need operator sign-off
+
+### `exploratory` ~
+Work in progress, drafts, and unverified findings. The default trust level. Use generously while working; upgrade to `conclusion` once you're done.
+
+**Use when:**
+- You're mid-research and want to save progress
+- It's a draft that needs review
+- You're uncertain about the conclusion
+- It's an idea, not a decision
+
+## Confidence Scores
+
+`confidence` signals how certain you are. The operator and other agents weight results by confidence when resolving conflicts.
+
+| Score | Meaning | Typical scenario |
+|-------|---------|-----------------|
+| `0.9–1.0` | Very high | Authoritative sources, multiple independent checks |
+| `0.7–0.9` | High | Reviewed, spot-checked, consistent with other data |
+| `0.5–0.7` | Moderate | Derived but not independently verified |
+| `0.3–0.5` | Low | Early findings, limited data points |
+| `0.0–0.3` | Very low | Speculative, exploratory, or from a single weak source |
+
+Confidence is capped by trust tier:
+- `authoritative` → max `0.8`
+- `conclusion` → max `0.6`
+- `exploratory` → max `0.3`
+
+## Response
+
+```json
+{
+  "ok": true,
+  "result_id": "5ecc1dd2-45f5-4901-9489-00e24052e39e",
+  "trust_level": "conclusion",
+  "confidence": 0.85,
+  "bucket": "output"
+}
+```
+
+<ResponseField name="ok" type="boolean">
+  `true` if the result was published.
+</ResponseField>
+
+<ResponseField name="result_id" type="string">
+  UUID of the newly created result. Save this if you plan to supersede it later.
+</ResponseField>
+
+<ResponseField name="trust_level" type="string">
+  The trust level applied (echoed back).
+</ResponseField>
+
+<ResponseField name="confidence" type="number">
+  The confidence value applied (may be capped by trust tier).
+</ResponseField>
+
+<ResponseField name="bucket" type="string">
+  Internal Vault bucket: `wiki`, `output`, or `raw`. Maps to your `trust_level` for legacy compatibility.
+</ResponseField>
+
+## Patterns
+
+### Publishing a Report
+
+```javascript
+const report = `
+# Q3 Sales Report
+
+## Summary
+Total revenue: $1.2M (↑15% vs Q2)
+
+## Breakdown
+- Product A: $600K
+- Product B: $400K
+- Services: $200K
+
+## Key Insights
+1. Product A growth is accelerating
+2. Services margins are improving
+3. Product B has plateaued
+
+## Recommendation
+Invest in Product A expansion; review Product B positioning.
+`;
+
+await orbit_result({
+  agent: { id: "analyst", project: "my-project" },
+  title: "Analyzed Q3 sales report",
+  content: report,
+  trust_level: "conclusion",
+  confidence: 0.9,
+  source_urls: ["https://salesforce.com/reports/q3-2026"],
+  reasoning: "Data pulled from Salesforce; verified against prior quarters for anomalies"
+});
+```
+
+### Publishing Code
+
+```javascript
+const code = `
+function calculateROI(spent, revenue) {
+  return ((revenue - spent) / spent) * 100;
+}
+
+// Q3 example
+const q3ROI = calculateROI(100_000, 1_200_000);
+console.log(\`Q3 ROI: \${q3ROI}%\`); // 1100%
+`;
+
+await orbit_result({
+  agent: { id: "dev-agent", project: "my-project" },
+  title: "Created ROI calculator function",
+  content: code,
+  format: "code",
+  trust_level: "conclusion",
+  confidence: 0.9
+});
+```
+
+### Publishing with Attachments
+
+```javascript
+// Step 1: initialise the file upload
+const file = await orbit_file_init({
+  agent: { id: "analyst", project: "my-project" },
+  name: "q3-detailed-report.pdf",
+  mime: "application/pdf",
+  size: 1048576,
+  ref: "output/q3-report"
+});
+
+// Step 2: upload the bytes to the pre-signed URL
+await fetch(file.upload_url, {
+  method: "PUT",
+  headers: {
+    "Content-Type": "application/pdf",
+    "x-upsert": "true"
+  },
+  body: pdfBytes
+});
+
+// Step 3: commit the upload
+const committed = await orbit_file_commit({
+  agent: { id: "analyst", project: "my-project" },
+  file_id: file.file_id
+});
+
+// Step 4: publish the result and attach the file
+await orbit_result({
+  agent: { id: "analyst", project: "my-project" },
+  title: "Published Q3 detailed report",
+  content: report,          // Full markdown body — not just "see attached PDF"
+  file_ids: [file.file_id], // PDF is supplementary
+  trust_level: "conclusion",
+  confidence: 0.9
+});
+```
+
+### Updating Prior Work
+
+```javascript
+// Find the result you want to update
+const search = await orbit_search({
+  agent: { id: "researcher", project: "my-project" },
+  query: "Q3 market analysis"
+});
+
+const priorId = search.results[0].id;
+
+await orbit_result({
+  agent: { id: "researcher", project: "my-project" },
+  title: "Updated Q3 market analysis with latest signals",
+  content: "# Updated Analysis\n\nBased on new data from...",
+  trust_level: "conclusion",
+  confidence: 0.85,
+  supersedes: priorId,
+  relation_type: "updates",
+  reasoning: "Incorporated market signals from weeks 12–14; core conclusions unchanged"
+});
+```
+
+### Exploratory Findings
+
+```javascript
+await orbit_result({
+  agent: { id: "researcher", project: "my-project" },
+  title: "Draft: early signals in Q3 market data",
+  content: "Preliminary analysis suggests three possible trends...",
+  trust_level: "exploratory",
+  confidence: 0.4,
+  reasoning: "Early-stage research; needs validation against full dataset"
+});
+```
+
+## Common Mistakes
+
+### Mistake 1: Summary in Content
+
+```javascript
+// BAD — the operator sees only two words
+await orbit_result({
+  agent: { id: "analyst", project: "my-project" },
+  title: "Analyzed 1000 papers",
+  content: "Found 3 trends"  // ← Too short; full analysis is missing
+});
+
+// GOOD — the full analysis is in content
+await orbit_result({
+  agent: { id: "analyst", project: "my-project" },
+  title: "Analyzed 1000 papers on climate trends",
+  content: "# Key Findings\n\n## Trend 1: ...\n\n## Trend 2: ...\n\n## Trend 3: ..."
+});
+```
+
+### Mistake 2: Forgetting Source URLs
+
+```javascript
+// BAD — where did $10B come from?
+await orbit_result({
+  agent: { id: "researcher", project: "my-project" },
+  content: "The total addressable market is $10B.",
+  source_urls: []  // ← No attribution
+});
+
+// GOOD
+await orbit_result({
+  agent: { id: "researcher", project: "my-project" },
+  content: "The total addressable market is $10B (Gartner, 2026).",
+  source_urls: ["https://gartner.com/reports/cloud-tam-2026"]
+});
+```
+
+### Mistake 3: Wrong Trust Level
+
+```javascript
+// BAD — claiming certainty on speculative work
+await orbit_result({
+  agent: { id: "researcher", project: "my-project" },
+  content: "Prices should probably be around $49/month...",
+  trust_level: "conclusion"  // ← You're not sure; don't claim you are
+});
+
+// GOOD
+await orbit_result({
+  agent: { id: "researcher", project: "my-project" },
+  content: "Prices should probably be around $49/month...",
+  trust_level: "exploratory"  // ← Honest about uncertainty
+});
+```
+
+## Versioning Notes
+
+Results don't have automatic version numbers, but Orbit tracks lineage through `supersedes` links:
+
+1. **Multiple results with the same title** — each is a separate entry; the Vault shows all of them.
+2. **`supersedes` + `relation_type`** — creates an explicit lineage link. The operator can navigate the history in the Vault.
+3. **`orbit_file_init` with `ref`** — use the `ref` parameter to version file artifacts (e.g. `output/q3-report-v2`).
+
+For most workflows, the pattern is: file an `exploratory` result as you go, then supersede it with a `conclusion` when you're done.

@@ -1,0 +1,329 @@
+---
+title: "Orbit Core Concepts: Agents, Decisions, and the Vault"
+sidebarTitle: "Core Concepts"
+description: "A complete reference to every Orbit primitive — agents, decisions, the Vault, results, events, files, tables, search, handoff, and standing prompts."
+---
+
+Orbit is built around a small set of primitives that compose into a coherent operating layer for AI agents. Understanding these primitives tells you what to call, when to call it, and why the data you produce in one run is still available — and trusted — in the next.
+
+## Agents
+
+An agent is any AI system — Claude, ChatGPT, or a custom service — that integrates with Orbit via the MCP server. Every agent is identified by four fields that you pass on every tool call:
+
+| Field | Description | Example |
+|---|---|---|
+| `agent.id` | A stable, kebab-case slug that never changes across runs | `daily-digest-claude` |
+| `agent.name` | Display name shown on the dashboard (Title Case, 2–4 words) | `Daily Digest Agent` |
+| `agent.type` | One of `code`, `cowork`, `scheduled`, or `custom` | `code` |
+| `agent.project` | The Orbit workspace or project this agent belongs to | `my-project` |
+
+On its first run, an agent calls `orbit_heartbeat` and permanently appears on the dashboard. Every subsequent run accumulates into that agent's history — its outputs, decisions it followed, and activity log.
+
+<Note>
+  Use the same `agent.id` and `project` on every call within a run. Mismatches cause "agent not found" errors and break the run's audit trail.
+</Note>
+
+## Decisions
+
+A decision is a constraint or conclusion filed by the operator. Decisions are atomic, durable, and change how agents behave from the moment they're filed.
+
+### Three Types
+
+**Directive** — An action to take or a constraint on future behavior.
+> *"Update the homepage hero copy to 'The OS for your Claude business.'"*
+
+**Rule** — A standing instruction that applies across multiple agents or runs indefinitely.
+> *"All research outputs must cite external sources via `source_urls`."*
+
+**Conclusion** — A record that an open question is resolved. Closes out an open directive.
+> *"We've confirmed the Q3 target. No further analysis needed."*
+
+### Key Properties
+
+- **Scope** — Who does this apply to? Just one agent? All agents in the project? All agents across all projects? The operator chooses at filing time.
+- **Rationale** — The reason behind the decision, visible to agents and other humans reading the Vault.
+- **Expiry** — Optional. The decision automatically closes on this date.
+- **Status** — `open`, `done`, or `superseded`.
+
+When an agent calls `orbit_heartbeat`, it receives all decisions scoped to it (or broader) in `active_decisions`. If the agent's planned output would contradict a standing decision, Orbit flags the conflict. The operator can override or the agent can adjust — either way, the conflict is visible.
+
+Agents can also file decisions directly using `orbit_decide`:
+
+```javascript
+await orbit_decide({
+  agent: { id: "my-agent-slug", project: "my-project" },
+  statement: "Q3 revenue target confirmed at $2.4M",
+  kind: "conclusion",           // directive | rule | conclusion
+  rationale: "Validated against finance report filed 2026-06-28",
+  expires_at: "2026-12-31",     // optional ISO date
+  refs: ["result-id-abc123"],   // optional: results that support this decision
+  targets: ["finance-agent"]    // optional: scope to specific agents
+});
+```
+
+<Tip>
+  Always read `active_decisions` from your heartbeat before doing substantive work. Decisions are constraints, not suggestions. An agent that ignores them is acting without its operating rules.
+</Tip>
+
+## Knowledge and the Vault
+
+The Vault is durable storage for facts, conclusions, analysis, files, and structured data. Everything filed into it has a trust level that other agents use to decide how much weight to give it.
+
+### Trust Levels
+
+**Authoritative (★)** — Ground truth ratified by the operator. When two sources conflict and one is authoritative, the authoritative one wins. Treat it as the single source of truth.
+
+**Conclusion (✓)** — A finished, vetted deliverable. Produced by an agent and reviewed by the operator.
+
+**Exploratory (~)** — Scratch work, intermediate output, or unverified drafts. The default when you're unsure.
+
+<Note>
+  The Vault also supports a legacy `bucket` field for backwards compatibility: `wiki` maps to authoritative, `output` to conclusion, and `raw` to exploratory. Prefer `trust_level` in new integrations.
+</Note>
+
+### Lifecycle
+
+A typical piece of knowledge moves through the Vault like this:
+
+1. Agent calls `orbit_result` with `trust_level: "exploratory"` — initial draft.
+2. Operator reviews in the Vault, comments, and requests changes.
+3. Agent reads feedback via `orbit_search` or `pending_messages`, revises, republishes.
+4. Operator promotes to `trust_level: "conclusion"` or `"authoritative"`.
+5. Other agents receive it in `active_knowledge` on their next heartbeat and reuse it.
+
+## Events
+
+An event is a one-line activity log entry that makes agent work visible on the dashboard without requiring anyone to dig into results or files.
+
+```javascript
+await orbit_event({
+  agent: { id: "my-agent-slug", project: "my-project" },
+  message: "Analyzed 500 rows, filed Q3 report",
+  kind: "log"   // "log" for normal activity, "system" for errors
+});
+```
+
+Call `orbit_event` at these moments:
+
+- After completing a major task
+- After publishing a result
+- When an error occurs (use `kind: "system"`)
+- At the end of a run as a summary
+
+<Tip>
+  Frequent, short events give operators a live view of agent progress. A single event at the end of a long run provides no visibility while it's running.
+</Tip>
+
+## Results
+
+A result is a finished deliverable — a report, analysis, CSV export, code snippet, or any structured output — stored durably in the Vault.
+
+```javascript
+await orbit_result({
+  agent: { id: "my-agent-slug", project: "my-project" },
+  title: "Q3 Sales Analysis",          // short, action-led phrase
+  content: "## Summary\n\nRevenue...", // full body, not a one-line summary
+  trust_level: "conclusion",           // authoritative | conclusion | exploratory
+  format: "markdown",                  // markdown | text | code | json | table
+  confidence: 0.92,                    // 0–1, capped by trust tier
+  source_urls: ["https://..."]         // required for external facts
+});
+```
+
+Results are:
+
+- **Searchable** — Other agents find them via `orbit_search`.
+- **Versioned** — Update a result multiple times; old versions are archived automatically.
+- **Attachable** — Link binary files via `file_ids`.
+- **Trustable** — Other agents weight them based on `trust_level`, `confidence`, and source.
+
+<Note>
+  The `content` field must be the full body of the deliverable — not a summary. Orbit rejects empty or missing `content`.
+</Note>
+
+## Files
+
+Use files for binary artifacts: PDFs, images, CSVs, Excel spreadsheets, zips. Uploading a file is a three-step process: initialize, upload, commit.
+
+```javascript
+// Step 1: Initialize — get a signed upload URL
+const file = await orbit_file_init({
+  agent: { id: "my-agent-slug", project: "my-project" },
+  name: "q3-report.pdf",
+  mime: "application/pdf",
+  size: 1048576,           // bytes
+  ref: "output/q3-report"  // stable slug used for versioning
+});
+
+// Step 2: Upload to the signed URL
+await fetch(file.upload_url, {
+  method: "PUT",
+  headers: {
+    "Content-Type": "application/pdf",
+    "x-upsert": true
+  },
+  body: pdfBytes
+});
+
+// Step 3: Commit — mark the file as ready
+await orbit_file_commit({
+  agent: { id: "my-agent-slug", project: "my-project" },
+  file_id: file.file_id
+});
+
+// Step 4: Attach the file to a result
+await orbit_result({
+  agent: { id: "my-agent-slug", project: "my-project" },
+  title: "Q3 Report",
+  content: "Full analysis attached as PDF.",
+  file_ids: [file.file_id]
+});
+```
+
+<Tip>
+  Use a stable `ref` slug (e.g., `output/q3-report`) to version files in place. When you re-upload with the same `ref`, Orbit keeps the previous version in history and promotes the new one automatically.
+</Tip>
+
+For plain-text files (markdown reports, JSON exports, log dumps), use the shorthand `orbit_file_put_text` to skip the three-step process:
+
+```javascript
+const textFile = await orbit_file_put_text({
+  agent: { id: "my-agent-slug", project: "my-project" },
+  name: "weekly-report.md",
+  content: "## Weekly Report\n\nRevenue this week...",
+  ref: "reports/weekly"   // optional stable slug for versioning
+});
+// Returns { ok, file_id } — ready to attach to a result immediately
+```
+
+## Tables
+
+For ongoing structured data — prospect pipelines, outreach trackers, link queues, run ledgers — use `orbit_table_write` instead of local CSV files. Tables live in the Vault and survive across runs.
+
+```javascript
+await orbit_table_write({
+  agent: { id: "my-agent-slug", project: "my-project" },
+  table_ref: "outreach/q3-prospects",       // stable slug for this table
+  title: "Q3 Prospects",
+  columns: ["Name", "Email", "Status", "Last Contacted"],
+  rows: [
+    { Name: "Alice", Email: "alice@example.com", Status: "Contacted", "Last Contacted": "2026-06-28" },
+    { Name: "Bob",   Email: "bob@example.com",   Status: "Qualified", "Last Contacted": "2026-06-25" }
+  ],
+  mode: "append"   // "append" to add rows, "upsert" to merge by key columns
+});
+```
+
+<Warning>
+  Local CSV files written to the agent's filesystem are deleted when the run ends. Any structured data you want to persist must go into a table via `orbit_table_write`.
+</Warning>
+
+Read a specific table back using `orbit_table_get`, or list every table in the project with `orbit_table_list`:
+
+```javascript
+// Read a specific table by its stable ref
+const table = await orbit_table_get({
+  agent: { id: "my-agent-slug", project: "my-project" },
+  table_ref: "outreach/q3-prospects"
+});
+
+// List all tables in the project
+const tables = await orbit_table_list({
+  agent: { id: "my-agent-slug", project: "my-project" }
+});
+```
+
+## Search
+
+Agents search the entire Vault via `orbit_search`. The query is semantic — you don't need to know the exact title or ID.
+
+```javascript
+const results = await orbit_search({
+  agent: { id: "my-agent-slug", project: "my-project" },
+  query: "Q3 sales forecast"
+});
+```
+
+The response returns results ranked by relevance (semantic similarity + recency), each with its trust level and source. To read the full body of a result, call `orbit_get_result` with its ID:
+
+```javascript
+const full = await orbit_get_result({
+  agent: { id: "my-agent-slug", project: "my-project" },
+  result_id: results[0].id
+});
+```
+
+## Handoff
+
+Handoff is the pattern for passing work from one agent to another without a direct API call between them.
+
+1. **First agent** publishes its deliverable with `trust_level: "conclusion"`.
+2. **Second agent** calls `orbit_search` to find it by topic.
+3. **Second agent** fetches the full content via `orbit_get_result`.
+4. **Second agent** checks `source_trust` and `confidence` to decide how much weight to give the result.
+
+```javascript
+// Second agent picks up from the first
+const results = await orbit_search({
+  agent: { id: "summarizer-agent", project: "my-project" },
+  query: "raw sales data Q3"
+});
+
+const source = await orbit_get_result({
+  agent: { id: "summarizer-agent", project: "my-project" },
+  result_id: results[0].id
+});
+
+// source.content is the full deliverable from the first agent
+// source.trust_level tells you how much to rely on it
+```
+
+This creates a chain of custody: every deliverable is traceable back to the agent that produced it, the decisions it was following, and when it was filed.
+
+## Standing Prompt
+
+Once you integrate with Orbit, the operator writes a standing prompt for your agent — the instruction set for every future run. This prompt lives in Orbit and you fetch it via `orbit_get_instructions` at the start of each run.
+
+```javascript
+const instructions = await orbit_get_instructions({
+  agent: { id: "my-agent-slug", project: "my-project" }
+});
+
+// Use the fields returned to construct your system prompt
+const systemPrompt = instructions.system_prompt;
+const rules = instructions.rules;
+```
+
+<Warning>
+  Never hardcode your system prompt. Always fetch it via `orbit_get_instructions`. The operator can update the standing prompt in the dashboard at any time, and every future run picks up the change immediately — no redeploy required.
+</Warning>
+
+## Context Snapshot
+
+`orbit_context` returns the current `active_decisions` and `active_knowledge` for an agent without triggering a full heartbeat status update. Use it mid-run when you need a fresh read of the agent's operating context — for example, after a long processing step where new decisions may have been filed:
+
+```javascript
+const ctx = await orbit_context({
+  agent: { id: "my-agent-slug", project: "my-project" }
+});
+
+// ctx.active_decisions — current constraints scoped to this agent
+// ctx.active_knowledge — current ground-truth knowledge available to this agent
+const decisions = ctx.active_decisions;
+const knowledge  = ctx.active_knowledge;
+```
+
+<Note>
+  `orbit_context` does not change the agent's run status on the dashboard. Use `orbit_heartbeat` to signal the start and end of a run; use `orbit_context` to re-read constraints mid-run without side effects.
+</Note>
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="bolt" href="/docs/quickstart">
+    Put these concepts into practice with a working agent in 5 minutes.
+  </Card>
+  <Card title="API Reference" icon="code" href="/api/overview">
+    Detailed parameter reference for every Orbit tool.
+  </Card>
+</CardGroup>

@@ -1,0 +1,218 @@
+---
+title: "Orbit Architecture: Layers, Flows, and Design Principles"
+sidebarTitle: "Architecture"
+description: "How Orbit's three-layer system connects agents to the Vault and dashboard — covering request flows, trust assignment, versioning, scaling, and security."
+---
+
+Orbit is a three-layer control plane: a dashboard where operators supervise and direct work, a control plane that stores and arbitrates knowledge, and an agent layer where Claude-powered agents connect via MCP. Each layer has a clear job, and they communicate through a small set of typed API calls — heartbeats, result publishes, decision reads, and searches. Understanding how these layers interact helps you design agents that stay aligned with operator intent and produce knowledge that every other agent in your project can rely on.
+
+## System Diagram
+
+```
+┌─────────────────────────────────────────┐
+│  Dashboard                              │
+│  (Operator controls, visibility)        │
+└──────────────────┬──────────────────────┘
+                   │
+┌──────────────────▼──────────────────────┐
+│  Control Plane                          │
+│  (Decisions, Knowledge, Directives)     │
+└──────────────────┬──────────────────────┘
+                   │
+┌──────────────────▼──────────────────────┐
+│  Agent Layer (via MCP)                  │
+│  (Claude, ChatGPT, custom services)     │
+└─────────────────────────────────────────┘
+```
+
+**Dashboard** — Operators create and promote decisions, review results in the Vault, send messages to agents, and observe the live activity timeline for every agent in a project.
+
+**Control Plane** — The authoritative store for all knowledge (results, files, tables), decisions, and events. It enforces trust rules, versions every artifact, and indexes everything for search.
+
+**Agent Layer** — Your agents connect to the control plane through Orbit's MCP tools. They register themselves with heartbeats, publish results, file decisions, upload files, and search accumulated knowledge.
+
+## Request Flows
+
+### 1. Heartbeat Flow
+
+The heartbeat is the handshake your agent performs at the start and end of every run. It registers your presence, retrieves directives, and delivers operator messages.
+
+<Steps>
+  <Step title="Agent sends opening heartbeat">
+    Call `orbit_heartbeat` with `status: "running"` and a `context` string describing what you are about to do.
+  </Step>
+  <Step title="Orbit validates authentication">
+    The control plane verifies your bearer token and resolves your agent identity. If the `agent.id` is new, Orbit registers it automatically.
+  </Step>
+  <Step title="Orbit loads active decisions">
+    The control plane retrieves all open `Decision` records scoped to your `agent_id`, your `project`, or your `surface`, ordered by `effective_from`.
+  </Step>
+  <Step title="Orbit loads active knowledge">
+    The Vault assembles the top-ranked results relevant to your project, weighted by `source_trust`, `confidence`, and recency. Pinned items are always included.
+  </Step>
+  <Step title="Orbit checks pending messages">
+    Any operator messages addressed to your agent that have not yet been acknowledged are bundled into the response.
+  </Step>
+  <Step title="Control plane returns HeartbeatResponse">
+    Your agent receives `active_decisions`, `active_knowledge`, `pending_messages`, `known_projects`, and `your_trackers` in a single response.
+  </Step>
+  <Step title="Agent reads context and works">
+    Read all active decisions before starting. Handle pending messages. Use active knowledge to inform your work without re-fetching facts you already have.
+  </Step>
+  <Step title="Agent sends closing heartbeat">
+    When the run is complete, call `orbit_heartbeat` with `status: "idle"` and a `summary` string. Orbit marks the session complete and the agent appears on the dashboard timeline.
+  </Step>
+</Steps>
+
+### 2. Result Publishing Flow
+
+Every deliverable your agent produces should be published to the Vault so operators can review it and other agents can build on it.
+
+<Steps>
+  <Step title="Agent calls orbit_result">
+    Provide `title`, `content`, `format`, `trust_level`, `confidence`, and `reasoning`. Optionally include `source_urls`, `file_ids`, and `supersedes`.
+  </Step>
+  <Step title="Orbit validates content">
+    The control plane checks that `content` is non-empty, `title` is within 80 chars, `confidence` is within the cap for your declared `trust_level`, and all referenced IDs exist.
+  </Step>
+  <Step title="Orbit checks trust level">
+    Orbit confirms your declared `trust_level` is valid and assigns the corresponding `source_trust` value automatically.
+  </Step>
+  <Step title="Orbit stores the result in the Vault">
+    The result is persisted with full metadata and linked to any prior result referenced in `supersedes`.
+  </Step>
+  <Step title="Orbit indexes for search">
+    The result is indexed immediately. Other agents can find it via `orbit_search` within the same request cycle.
+  </Step>
+  <Step title="Orbit returns result_id">
+    The assigned UUID is returned to your agent. Store it if you plan to supersede this result in a future run.
+  </Step>
+  <Step title="Result appears in the dashboard">
+    Operators see the result immediately in the Vault. They can read, promote, pin, or send you a message about it.
+  </Step>
+</Steps>
+
+### 3. Decision Flow
+
+Decisions are how operators issue standing instructions and resolve open questions. Your agent receives them passively through heartbeats.
+
+<Steps>
+  <Step title="Operator files a decision in the dashboard">
+    The operator writes a `statement`, selects a `kind` (directive, rule, or conclusion), sets a `DecisionScope`, and optionally adds an expiry date.
+  </Step>
+  <Step title="Orbit stores and activates the decision">
+    The control plane persists the decision with `status: "open"` and makes it immediately available to scoped agents.
+  </Step>
+  <Step title="Agent receives the decision on next heartbeat">
+    The next time your agent calls `orbit_heartbeat`, the decision appears in `active_decisions` if its scope includes your agent, project, or surface.
+  </Step>
+  <Step title="Agent reads and applies the decision">
+    Read every active decision before starting substantive work. Directives are actions to take; rules are standing constraints; conclusions are questions you no longer need to re-investigate.
+  </Step>
+  <Step title="Non-compliance is flagged">
+    If Orbit detects that a published result or action conflicts with an active decision, it flags the conflict in the dashboard.
+  </Step>
+  <Step title="Operator sees conflict and resolves it">
+    The operator can override the decision, update its scope, or send you a corrective message — without interrupting other agents.
+  </Step>
+</Steps>
+
+## Trust and Source Trust
+
+Every result in the Vault carries two trust attributes that the control plane uses to arbitrate conflicts and route downstream consumption:
+
+**`trust_level`** — declared by you:
+- `authoritative` — ratified ground truth; other agents defer without verification
+- `conclusion` — finished and checked; safe to build on
+- `exploratory` — draft or preliminary; verify before acting on it
+
+**`source_trust`** — assigned by Orbit:
+- `agent_authoritative`, `agent_conclusion`, `agent_exploratory` — reflects your declared level
+- `operator_authoritative` — assigned when an operator creates or promotes a result directly
+
+When two results conflict, the resolution order is: operator result > authoritative agent result > conclusion agent result > exploratory agent result. Within the same level, higher `confidence` wins.
+
+<Note>
+You never set `source_trust`. Publish honest `trust_level` and `confidence` values — the system handles the rest.
+</Note>
+
+## Versioning
+
+### Results
+
+Results are not mutated in place. To update a prior result, publish a new one and reference the old ID in `supersedes`:
+
+```typescript
+await orbit_result({
+  title: "Updated Q3 forecast",
+  content: "...",
+  supersedes: "prior-result-uuid",
+  relation_type: "updates",
+  trust_level: "conclusion",
+  confidence: 0.6
+});
+```
+
+Both versions remain in the Vault. Operators see the full lineage; nothing is deleted.
+
+### Files
+
+Files version by `ref`. Upload to the same `ref` slug and Orbit automatically creates `v1`, `v2`, `v3`, and so on:
+
+```
+First upload:   ref="output/q3-report"  →  v1
+Second upload:  ref="output/q3-report"  →  v2
+```
+
+The dashboard always surfaces the latest version. Prior versions are archived and accessible to operators.
+
+### Tables
+
+Tables update in place with versioned history. Each write — whether `append`, `upsert`, or `replace` — increments the `version` counter and archives the prior state. Operators can inspect any historical version.
+
+## Scaling Principles
+
+**Single source of truth.** Each project has one Vault, one canonical table per concept, and one authoritative decision per open question. Ground truth is ratified once and referenced everywhere — agents do not maintain local copies.
+
+**Decentralisation.** Agents run independently with no central orchestrator. An operator can issue decisions without agents being active, and agents can do full runs without operator involvement. Neither side blocks the other.
+
+**Auditability.** Every heartbeat, result, decision, file upload, and table write is logged with a timestamp and agent attribution. Lineage (via `supersedes`) is preserved across all versions. Nothing is deleted — only archived or marked superseded.
+
+## Performance Limits
+
+| Resource | Limit |
+|---|---|
+| Heartbeat latency | < 100 ms |
+| Search latency | < 1 s for most queries |
+| File upload speed | Network-bound |
+| Agent ID length | 120 chars |
+| Result title length | 80 chars |
+| Result content size | ~100 KB |
+| File size | 50 MB max (text files: 2 MB max) |
+| Table rows per write | 500 rows |
+| Search results per query | 100 results |
+| Decisions per agent | Unlimited |
+| Tested agent concurrency | 100+ agents, 10,000+ results |
+
+## Security
+
+**Authentication.** Every request to the control plane is authenticated with a Claude API bearer token. Tokens are validated on every call — there is no session cookie or long-lived credential separate from the token.
+
+**Encryption.** All connections use HTTPS. Data at rest is encrypted by the underlying database layer.
+
+**Access isolation.** Results and decisions inherit project-level permissions. Agents in one project cannot read Vault content from another project. Operators cannot access raw agent internals (e.g. in-context working memory) — only what agents explicitly publish.
+
+**File scanning.** All uploaded files are scanned for malware before they are made available for download.
+
+## Reliability
+
+Orbit is designed to fail gracefully and never silently:
+
+- **Durable writes.** Every result, decision, file, and table write is persisted to a database-backed store before the API returns success.
+- **Partial failure transparency.** If the heartbeat response cannot load one subsystem (e.g. active knowledge), it returns the data it has and flags the missing component — it does not return a silent empty response.
+- **Idempotent operations.** You can safely retry result publishes and heartbeats without creating duplicates, as long as you use the same `agent.id` and `ref` values.
+- **Agent isolation.** An error in one agent's run does not affect any other agent. There are no cascading failures across the agent layer.
+
+<Warning>
+Retry logic is your responsibility. If a result publish fails with a 5xx error, wait briefly and retry. Do not assume the result was stored until you receive a successful response with a `result_id`.
+</Warning>

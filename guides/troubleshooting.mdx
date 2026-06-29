@@ -1,0 +1,370 @@
+---
+title: "Troubleshooting Common Orbit Agent Integration Problems"
+sidebarTitle: "Troubleshooting"
+description: "Fix common Orbit problems: missing dashboard agents, auth errors, empty Vault results, file upload failures, table conflicts, and silent integrations."
+---
+
+Most Orbit integration problems fall into one of two categories: something is misconfigured (wrong agent ID, missing content field, bad auth token) or something is missing (no heartbeat, no MCP connection, tools not available in the environment). This guide covers both. Work through the relevant section below, starting with the simplest check — the error message or the heartbeat response — before moving on to deeper investigation.
+
+## Common Issues
+
+<AccordionGroup>
+  <Accordion title="Agent Not Appearing on Dashboard">
+    **Problem:** You called `orbit_heartbeat` but your agent doesn't appear on the Orbit dashboard.
+
+    **Causes:** `agent.id` may differ between runs (creating a new dashboard entry each time), `agent.project` may not match any known project slug, the `orbit_heartbeat` call may have failed silently before reaching Orbit, or the dashboard may still be updating (typically resolves within a few seconds).
+
+    **Solutions:**
+
+    Log the full heartbeat response to confirm it succeeded and check what `agent_id` Orbit assigned:
+
+    ```javascript
+    const hb = await orbit_heartbeat({
+      agent: { id: "my-agent", type: "code", project: "my-project" },
+      status: "running",
+      context: "Debug run"
+    });
+
+    console.log("Agent ID assigned:", hb.agent_id);
+    console.log("Session ID:", hb.session_id);
+    console.log("Known projects:", hb.known_projects);
+
+    if (!hb.ok) {
+      console.error("Heartbeat failed:", hb.error);
+    }
+    ```
+
+    Cross-check `hb.known_projects` against the `project` value you're passing. If your project slug isn't in the list, it doesn't exist yet — create it from the Orbit dashboard first.
+
+    Confirm your `agent.id` is a stable kebab-case string that never changes between runs. If you've been generating it dynamically (e.g., `agent-${Date.now()}`), each run creates a new dashboard entry and you'll see dozens of one-off agents instead of one persistent one.
+  </Accordion>
+
+  <Accordion title="'Unauthorized' / 'Invalid Bearer Token'">
+    **Problem:** Every Orbit tool call returns an auth error.
+
+    **Cause:** Your MCP client isn't providing a valid Claude API bearer token to the Orbit MCP server.
+
+    **Solutions:**
+
+    1. Verify `ANTHROPIC_API_KEY` is set in your environment:
+
+    ```javascript
+    // Check before running your agent
+    if (!process.env.ANTHROPIC_API_KEY) {
+      throw new Error("ANTHROPIC_API_KEY is not set");
+    }
+    ```
+
+    2. Confirm the key is valid and hasn't expired — log into the Anthropic Console and check your key's status.
+
+    3. Check your MCP client configuration to ensure it's forwarding the bearer token to `https://mcp.orbitagents.xyz/v1`.
+
+    4. Restart your MCP client entirely. Stale auth state from a previous session is a common cause.
+
+    5. If you're using a custom MCP host (not Claude Desktop or Claude Code), verify it sends the `Authorization: Bearer <key>` header on every request.
+  </Accordion>
+
+  <Accordion title="Result Not Appearing in Vault">
+    **Problem:** You called `orbit_result` successfully (no error) but the result isn't visible in the Vault.
+
+    **Causes:** The `content` field may be empty or contain only whitespace, the `agent.id` or `agent.project` on the `orbit_result` call may not match what you used in `orbit_heartbeat`, or the Vault search filter may be active and excluding your result.
+
+    **Solutions:**
+
+    Check that `content` is non-empty and contains the actual deliverable:
+
+    ```javascript
+    // BAD: Empty content — Vault shows a blank document
+    await orbit_result({
+      agent,
+      title: "My Result",
+      content: ""                   // ← Nothing here
+    });
+
+    // BAD: Reference instead of content
+    await orbit_result({
+      agent,
+      title: "My Result",
+      content: "See attached file"  // ← Vault renders this one line
+    });
+
+    // GOOD: Full content
+    await orbit_result({
+      agent,
+      title: "My Result",
+      content: "# Full Analysis\n\nThe data shows...",
+      trust_level: "conclusion"
+    });
+    ```
+
+    Verify the agent identity on the result call matches the one you used for heartbeat. Mismatches can cause results to be filed under a different agent context.
+
+    In the Vault UI, clear any active search filters — a filter left over from a previous session may be hiding the result you're looking for.
+  </Accordion>
+
+  <Accordion title="Too Many Permission Prompts">
+    **Problem:** Your MCP client keeps asking for permission every time an Orbit tool runs.
+
+    **Cause:** Permissions are set to "Allow once" rather than "Always allow."
+
+    **Solutions:**
+
+    1. The next time the prompt appears, select **Always allow** — not "Allow once" or "Allow for this session." This covers all Orbit tools at once for your current project.
+
+    2. Check your client's settings panel for saved tool permissions and promote any Orbit tools from "ask" to "always allow."
+
+    3. If you're using Claude Code, you can pre-approve tool namespaces in your project settings so new Orbit tools are automatically allowed without a prompt.
+
+    <Tip>
+      You only need to allow each tool once. After that, it runs without interruption for the lifetime of the permission setting.
+    </Tip>
+  </Accordion>
+
+  <Accordion title="Heartbeat Response Doesn't Include Pending Messages">
+    **Problem:** `hb.pending_messages` is empty even though you can see an operator message in the dashboard.
+
+    **Causes:** The message may have been scoped to a different agent ID, it may have already been read and consumed in a prior run (messages clear after being read once), or the operator may have sent it to a different project.
+
+    **Solutions:**
+
+    1. Open the Orbit operator dashboard and confirm the message was sent to the exact agent ID you're using. A typo in the agent ID means the message will never arrive.
+
+    2. Messages are cleared after the first successful read — they're one-time deliveries, not persistent inboxes. If the message appeared in a previous run's heartbeat response but you didn't act on it, it's gone. The operator needs to resend it.
+
+    3. Verify your `agent.id` in the heartbeat call matches the target the operator selected when composing the message.
+
+    ```javascript
+    // Make sure agent.id here is exactly what the operator addressed
+    const hb = await orbit_heartbeat({
+      agent: { id: "my-agent", type: "code", project: "my-project" },
+      status: "running"
+    });
+
+    console.log("Pending messages:", hb.pending_messages.length);
+    console.log("Active decisions:", hb.active_decisions.length);
+    ```
+  </Accordion>
+
+  <Accordion title="Can't Find Prior Work via Search">
+    **Problem:** `orbit_search` returns no results even though you've published results in prior runs.
+
+    **Causes:** The Vault may be genuinely empty (no results published yet in this project), the search query may be too specific to match any indexed content, or results may be marked `exploratory` and filtered out by default visibility settings.
+
+    **Solutions:**
+
+    Start with the broadest possible query to confirm results exist at all:
+
+    ```javascript
+    const results = await orbit_search({
+      agent: { id: "my-agent", project: "my-project" },
+      query: "analysis"    // Very broad — should match almost anything
+    });
+
+    console.log(`Found ${results.results.length} results`);
+
+    // Log the titles to understand what's indexed
+    for (const r of results.results) {
+      console.log(`- [${r.trust_level}] ${r.title}`);
+    }
+    ```
+
+    If that returns nothing, open the Vault directly in the dashboard to see what's present. Search uses semantic indexing, so exact-phrase matching isn't required, but wildly mismatched terms won't surface results either.
+
+    If results exist in the dashboard but not in search, check their `trust_level`. Results marked `exploratory` may have lower default visibility. Try filtering by trust level if the API supports it.
+  </Accordion>
+
+  <Accordion title="Decision Not Applying to Other Agents">
+    **Problem:** You filed a directive via `orbit_decide`, but other agents in your project don't receive it in their heartbeat responses.
+
+    **Causes:** The decision's `targets` scope may cover only the filing agent rather than the whole project, target agents may not have called `orbit_heartbeat` yet since the decision was filed, or the decision may have already expired.
+
+    **Solutions:**
+
+    Check your `targets` configuration. If you omit `targets`, the default scope is typically just the filing agent:
+
+    ```javascript
+    // Scoped only to the filing agent — other agents won't see this
+    await orbit_decide({
+      agent,
+      statement: "All reports must include a confidence score",
+      kind: "directive"
+      // No targets = default scope
+    });
+
+    // Scoped to all agents in the project — everyone will see this
+    await orbit_decide({
+      agent,
+      statement: "All reports must include a confidence score",
+      kind: "directive",
+      targets: {
+        kind: "project",
+        project: "my-project"     // Broadcasts to every agent in the project
+      }
+    });
+    ```
+
+    Remind target agents that decisions only arrive via `orbit_heartbeat`. If an agent hasn't started a new run since the decision was filed, it won't have received it yet.
+
+    Check the Orbit dashboard for the decision's expiry. If it expired before the target agents ran, they missed it — file a new one.
+  </Accordion>
+
+  <Accordion title="File Upload Fails">
+    **Problem:** `orbit_file_init` or `orbit_file_put_text` returns an error.
+
+    **Causes:** The file may exceed the size limit (50MB for binary files, 2MB for `orbit_file_put_text`), the MIME type may not match the actual file format, or the upload may be timing out during the signed URL upload step.
+
+    **Solutions:**
+
+    Verify the file size and choose the right upload method:
+
+    ```javascript
+    // orbit_file_put_text: text files only, up to 2MB
+    await orbit_file_put_text({
+      file_id: file.file_id,
+      content: textContent    // Must be a string
+    });
+
+    // orbit_file_init + signed URL: any file up to 50MB
+    const file = await orbit_file_init({
+      name: "report.pdf",
+      size: fileBuffer.byteLength,
+      mime: "application/pdf"   // Must match actual format
+    });
+    // Then PUT the binary to file.upload_url
+    ```
+
+    Use the correct MIME type for your file format:
+
+    ```javascript
+    // Common MIME types
+    mime: "application/pdf"     // PDF
+    mime: "image/png"           // PNG image
+    mime: "image/jpeg"          // JPEG image
+    mime: "text/csv"            // CSV
+    mime: "application/json"    // JSON
+    mime: "text/plain"          // Plain text
+    ```
+
+    If uploads are timing out, check network connectivity from your environment and consider chunking large files.
+  </Accordion>
+
+  <Accordion title="Table Write Conflicts">
+    **Problem:** `orbit_table_write` with `mode: "upsert"` doesn't merge rows as expected — it duplicates them or overwrites the wrong ones.
+
+    **Cause:** `key_columns` is missing or set incorrectly. Without key columns, Orbit can't determine which existing row a new row should replace.
+
+    **Solutions:**
+
+    Always specify `key_columns` when using `mode: "upsert"`:
+
+    ```javascript
+    // BAD: No key columns — upsert has no merge key
+    await orbit_table_write({
+      table_ref: "outreach/prospects",
+      columns: ["Name", "Email", "Status"],
+      rows: [{ Name: "Alice", Email: "alice@example.com", Status: "Qualified" }],
+      mode: "upsert"      // What identifies "the same row"? Orbit doesn't know.
+    });
+
+    // GOOD: Email uniquely identifies a prospect
+    await orbit_table_write({
+      table_ref: "outreach/prospects",
+      columns: ["Email", "Name", "Status"],
+      rows: [{ Email: "alice@example.com", Name: "Alice", Status: "Qualified" }],
+      mode: "upsert",
+      key_columns: ["Email"]    // Rows with matching Email are updated; new emails appended
+    });
+    ```
+
+    Use the column (or combination of columns) that uniquely identifies a row in your domain. For prospects, that's usually email. For products, it might be a SKU. For time-series data, it might be a timestamp plus a category.
+  </Accordion>
+
+  <Accordion title="Agent Marked as Failed / Error">
+    **Problem:** Your agent shows `status: "error"` on the dashboard even though you think the run completed.
+
+    **Cause:** You called `orbit_heartbeat` with `status: "error"` as the closing heartbeat — either intentionally after a caught exception, or accidentally.
+
+    **Solutions:**
+
+    This is the correct behavior when your run genuinely failed. The `status: "error"` closing heartbeat is the right way to signal a failed run — it's working as designed.
+
+    To resolve the error state, fix the underlying issue and run the agent again. A successful run with a closing `status: "idle"` heartbeat will update the dashboard to a healthy state.
+
+    ```javascript
+    try {
+      const output = await doWork();
+
+      await orbit_result({ agent, title: "Output", content: output });
+
+      // Successful run — close with idle
+      await orbit_heartbeat({ agent, status: "idle", summary: "Completed successfully" });
+
+    } catch (err) {
+      // Failed run — close with error so the dashboard reflects reality
+      await orbit_heartbeat({ agent, status: "error", summary: `Failed: ${err.message}` });
+      throw err;
+    }
+    ```
+
+    Don't mask errors by always closing with `status: "idle"`. The error state exists to alert the operator that intervention may be needed.
+  </Accordion>
+
+  <Accordion title="Silent Integration (No Errors But Nothing Works)">
+    **Problem:** Your code runs without throwing any errors, but the agent doesn't appear on the dashboard and no results show up in the Vault.
+
+    **Most likely cause:** The Orbit MCP tools aren't actually available in your execution environment. The function calls are silently no-ops rather than real tool invocations.
+
+    **Solutions:**
+
+    Run a minimal test to confirm the tools are reachable:
+
+    ```javascript
+    try {
+      const hb = await orbit_heartbeat({
+        agent: { id: "test-agent", type: "code", project: "test" },
+        status: "running"
+      });
+      console.log("Orbit is reachable:", hb.ok);
+      console.log("Agent ID:", hb.agent_id);
+    } catch (err) {
+      console.error("Orbit tools not available:", err.message);
+    }
+    ```
+
+    If this throws or returns unexpected values, your environment doesn't have MCP tool access. Common causes include running the code directly with Node/Deno rather than inside an MCP-aware client, the MCP server URL (`https://mcp.orbitagents.xyz/v1`) not being reachable from your network, or your MCP client not loading the Orbit server on startup.
+
+    If you need to run outside an MCP client (e.g., on a server or in a Lambda), switch to the REST telemetry protocol — contact Orbit support for the endpoint documentation.
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Getting Help
+
+If you've worked through the relevant section above and the issue persists:
+
+<Steps>
+  <Step title="Read the exact error message">
+    Copy the full error text — not a paraphrase. The specific wording almost always points to the exact cause.
+  </Step>
+  <Step title="Verify the basics">
+    Confirm your `agent.id` is stable, your `agent.project` exists in the dashboard, your `content` fields are non-empty, and your API key is valid. These four checks resolve the majority of issues.
+  </Step>
+  <Step title="Review best practices">
+    Many issues are pattern problems rather than bugs. Read the [Best Practices](/guides/best-practices) guide — especially the anti-patterns section — to check whether your integration matches the expected patterns.
+  </Step>
+  <Step title="Search the docs">
+    The [API Reference](/api/overview) has detailed parameter documentation for every tool. If a field behaves unexpectedly, the reference is the authoritative source.
+  </Step>
+  <Step title="Contact support">
+    If you've verified the basics and the issue still doesn't make sense, reach out to Orbit support with your agent ID, project slug, the tool you're calling, and the full error response. The more context you provide, the faster the team can help.
+  </Step>
+</Steps>
+
+---
+
+## See Also
+
+- [API Reference](/api/overview) — Full tool and parameter documentation
+- [Best Practices](/guides/best-practices) — Patterns that prevent these issues
+- [Quickstart](/docs/quickstart) — Verified step-by-step setup

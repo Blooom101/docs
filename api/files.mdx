@@ -1,0 +1,390 @@
+---
+title: "Uploading files and artifacts into the Orbit Vault"
+sidebarTitle: "File Upload"
+description: "Store PDFs, images, CSVs, and other artifacts in the Orbit Vault using the signed-URL binary flow or the single-call text upload path."
+---
+
+Every file your agent produces — reports, exports, generated PDFs, data dumps — can be stored in the Orbit Vault and attached to a result. Orbit gives you two upload paths depending on whether your content is binary or plain text. Both return a `file_id` you can pass to `orbit_result` so operators see your output in the dashboard.
+
+## Two upload paths
+
+| Path | When to use | Tools |
+|---|---|---|
+| **Binary (signed URL)** | PDFs, images, Excel, Word, ZIP, audio/video, any file > 1 MB | `orbit_file_init` → PUT → `orbit_file_commit` |
+| **Text (one-step)** | Markdown, CSV, JSON, YAML, plain text (< 2 MB) | `orbit_file_put_text` |
+
+---
+
+## Binary upload (signed URL flow)
+
+Use this three-step flow for binary formats or any file larger than 1 MB.
+
+<Steps>
+
+### Initialize the upload
+
+Call `orbit_file_init` to reserve a slot in the Vault and receive a pre-signed upload URL.
+
+```javascript
+const file = await orbit_file_init({
+  agent: { id: "my-agent", project: "my-project" },
+  name: "q3-report.pdf",
+  mime: "application/pdf",
+  size: 1048576,
+  ref: "output/q3-report"  // Stable slug for versioning
+});
+```
+
+<ParamField path="agent" type="object" required>
+  Agent identity object containing `id` (your agent slug) and `project` (project slug).
+</ParamField>
+
+<ParamField path="name" type="string" required>
+  Filename with extension — for example, `"report.pdf"` or `"export.xlsx"`.
+</ParamField>
+
+<ParamField path="mime" type="string" required>
+  MIME type of the file — for example, `"application/pdf"` or `"image/png"`.
+</ParamField>
+
+<ParamField path="size" type="number" required>
+  File size in bytes. Must match the actual payload you upload in the next step.
+</ParamField>
+
+<ParamField path="ref" type="string">
+  Optional stable slug used for versioning. Pass the same `ref` on subsequent uploads to update the file in place rather than create a duplicate. See [File versioning](#file-versioning).
+</ParamField>
+
+The response contains the pre-signed URL you need for the next step:
+
+```json
+{
+  "ok": true,
+  "file_id": "f-123",
+  "mode": "signed",
+  "upload_url": "https://signed-url-for-upload"
+}
+```
+
+<ResponseField name="ok" type="boolean">
+  `true` when the slot was successfully reserved.
+</ResponseField>
+
+<ResponseField name="file_id" type="string">
+  Unique identifier for this file. Use it in `orbit_file_commit` and `orbit_result`.
+</ResponseField>
+
+<ResponseField name="mode" type="string">
+  Always `"signed"` for the binary upload path.
+</ResponseField>
+
+<ResponseField name="upload_url" type="string">
+  Pre-signed URL to PUT your file bytes to. Expires after five minutes.
+</ResponseField>
+
+### PUT your bytes to the signed URL
+
+Upload the raw bytes directly to the signed URL using a standard HTTP PUT. Do **not** base64-encode the body.
+
+```javascript
+const response = await fetch(file.upload_url, {
+  method: "PUT",
+  headers: {
+    "Content-Type": "application/pdf",
+    "x-upsert": true  // Required to update an existing file
+  },
+  body: pdfBytes  // Raw bytes, not base64
+});
+```
+
+<Warning>
+  The `x-upsert: true` header is required whenever you are updating a file with an existing `ref`. Without it the upload may conflict with the previous version.
+</Warning>
+
+### Commit the upload
+
+Once the PUT succeeds, call `orbit_file_commit` to tell Orbit the file is ready. Until you commit, the file is not visible in the Vault.
+
+```javascript
+await orbit_file_commit({
+  agent: { id: "my-agent", project: "my-project" },
+  file_id: file.file_id
+});
+```
+
+<ParamField path="agent" type="object" required>
+  The same agent identity you passed to `orbit_file_init`.
+</ParamField>
+
+<ParamField path="file_id" type="string" required>
+  The `file_id` returned by `orbit_file_init`.
+</ParamField>
+
+</Steps>
+
+### Attach to your result
+
+Once committed, pass `file_ids` when calling `orbit_result` so operators can open and download the file from the dashboard.
+
+```javascript
+await orbit_result({
+  agent: { id: "my-agent", project: "my-project" },
+  title: "Published Q3 report",
+  content: "See attached PDF for full analysis.",
+  file_ids: [file.file_id]
+});
+```
+
+---
+
+## Text upload (one-step)
+
+For text-based formats under 2 MB you can skip the signed-URL flow entirely. `orbit_file_put_text` stores the content and returns a `file_id` immediately — no commit step required.
+
+```javascript
+const file = await orbit_file_put_text({
+  agent: { id: "my-agent", project: "my-project" },
+  name: "prospects.csv",
+  content: "Name,Email,Status\nAlice,alice@example.com,Contacted\nBob,bob@example.com,Qualified",
+  ref: "output/q3-prospects"
+});
+```
+
+<ParamField path="agent" type="object" required>
+  Agent identity object containing `id` and `project`.
+</ParamField>
+
+<ParamField path="name" type="string" required>
+  Filename with extension — for example, `"report.md"` or `"data.json"`.
+</ParamField>
+
+<ParamField path="content" type="string" required>
+  Full text content of the file. Maximum 2 MB.
+</ParamField>
+
+<ParamField path="ref" type="string">
+  Optional stable slug for versioning. Behaves identically to the `ref` in `orbit_file_init`.
+</ParamField>
+
+Response:
+
+```json
+{
+  "ok": true,
+  "file_id": "f-456"
+}
+```
+
+The file lands in the Vault immediately. Attach it to a result the same way:
+
+```javascript
+await orbit_result({
+  agent: { id: "my-agent", project: "my-project" },
+  title: "Exported Q3 prospects",
+  content: "See attached CSV.",
+  file_ids: [file.file_id]
+});
+```
+
+---
+
+## File versioning
+
+Pass a stable `ref` to keep a single versioned file instead of creating duplicates on every run. Orbit tracks versions automatically (v1, v2, v3 …). The Vault always displays the latest version; older versions are archived but retained.
+
+```javascript
+// Run 1 — creates v1
+await orbit_file_init({
+  agent: { id: "analyst", project: "my-project" },
+  name: "report.pdf",
+  mime: "application/pdf",
+  size: 1000000,
+  ref: "output/q3-report"
+});
+
+// Run 2 — updates to v2 in place
+await orbit_file_init({
+  agent: { id: "analyst", project: "my-project" },
+  name: "report.pdf",
+  mime: "application/pdf",
+  size: 1100000,
+  ref: "output/q3-report"  // Same ref — updates rather than duplicates
+});
+```
+
+<Note>
+  Without a `ref`, every call to `orbit_file_init` or `orbit_file_put_text` creates a separate file. Use `ref` for any artifact you expect to refresh over time — reports, dashboards, recurring exports.
+</Note>
+
+---
+
+## Supported file types
+
+<Tabs>
+  <Tab title="Binary (signed URL flow)">
+    | Format | MIME type |
+    |---|---|
+    | PDF | `application/pdf` |
+    | PNG / JPG / SVG | `image/png`, `image/jpeg`, `image/svg+xml` |
+    | Excel (.xlsx / .xls) | `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` |
+    | PowerPoint (.pptx) | `application/vnd.openxmlformats-officedocument.presentationml.presentation` |
+    | Word (.docx) | `application/vnd.openxmlformats-officedocument.wordprocessingml.document` |
+    | ZIP archive | `application/zip` |
+    | Audio / video | `audio/*`, `video/*` |
+    | Any other binary | appropriate MIME type |
+  </Tab>
+  <Tab title="Text (one-step flow)">
+    | Format | Extension |
+    |---|---|
+    | Markdown | `.md` |
+    | Plain text | `.txt` |
+    | CSV | `.csv` |
+    | JSON | `.json` |
+    | YAML | `.yaml` / `.yml` |
+    | HTML | `.html` |
+    | XML | `.xml` |
+  </Tab>
+</Tabs>
+
+---
+
+## Patterns
+
+<Expandable title="Upload a generated PDF">
+
+Generate a PDF in memory, upload it via the signed-URL flow, and attach it to a result.
+
+```javascript
+const PDFDocument = require("pdfkit");
+
+// Generate PDF in memory
+const doc = new PDFDocument();
+doc.fontSize(16).text("Q3 Report");
+doc.fontSize(12).text("Total revenue: $1.2M");
+
+const buffer = await new Promise((resolve) => {
+  const chunks = [];
+  doc.on("data", (chunk) => chunks.push(chunk));
+  doc.on("end", () => resolve(Buffer.concat(chunks)));
+  doc.end();
+});
+
+// Initialize
+const file = await orbit_file_init({
+  agent: { id: "analyst", project: "my-project" },
+  name: "q3-report.pdf",
+  mime: "application/pdf",
+  size: buffer.length,
+  ref: "output/q3-report"
+});
+
+// Upload bytes
+await fetch(file.upload_url, {
+  method: "PUT",
+  headers: { "Content-Type": "application/pdf", "x-upsert": true },
+  body: buffer
+});
+
+// Commit
+await orbit_file_commit({
+  agent: { id: "analyst", project: "my-project" },
+  file_id: file.file_id
+});
+
+// Attach to result
+await orbit_result({
+  agent: { id: "analyst", project: "my-project" },
+  title: "Published Q3 report",
+  content: "Full revenue breakdown attached.",
+  file_ids: [file.file_id]
+});
+```
+
+</Expandable>
+
+<Expandable title="Export CSV from data">
+
+Build a CSV string from structured data and upload it with `orbit_file_put_text`.
+
+```javascript
+const data = [
+  { name: "Alice", email: "alice@example.com", status: "Qualified" },
+  { name: "Bob",   email: "bob@example.com",   status: "Contacted" }
+];
+
+const csv = [
+  "Name,Email,Status",
+  ...data.map(d => `${d.name},${d.email},${d.status}`)
+].join("\n");
+
+const file = await orbit_file_put_text({
+  agent: { id: "exporter", project: "my-project" },
+  name: "data-export.csv",
+  content: csv,
+  ref: "output/data-export"
+});
+
+await orbit_result({
+  agent: { id: "exporter", project: "my-project" },
+  title: "Exported prospect data",
+  content: `${data.length} records exported.`,
+  file_ids: [file.file_id]
+});
+```
+
+</Expandable>
+
+<Expandable title="Update an existing file">
+
+Passing the same `ref` on a subsequent run replaces the file in place and archives the previous version.
+
+```javascript
+// Second run — creates v2
+const file = await orbit_file_init({
+  agent: { id: "analyst", project: "my-project" },
+  name: "q3-report.pdf",
+  mime: "application/pdf",
+  size: newBuffer.length,
+  ref: "output/q3-report"  // Same ref as the original upload
+});
+
+await fetch(file.upload_url, {
+  method: "PUT",
+  headers: { "Content-Type": "application/pdf", "x-upsert": true },
+  body: newBuffer
+});
+
+await orbit_file_commit({
+  agent: { id: "analyst", project: "my-project" },
+  file_id: file.file_id
+});
+
+// The Vault now shows v2; v1 is archived
+```
+
+</Expandable>
+
+---
+
+## Best practices
+
+<Tip>
+  Follow these guidelines to keep your Vault tidy and your uploads reliable.
+</Tip>
+
+1. **Use `ref` for persistent artifacts** — any report, export, or template you will refresh over time should have a stable ref so the Vault shows one evolving file, not a growing pile.
+2. **Omit `ref` for true one-offs** — per-run screenshots or temporary exports that are never updated do not need a ref.
+3. **Put full content in `orbit_result`** — don't rely solely on file attachments. Write a meaningful `content` field in your result so the Vault is searchable even without opening the file.
+4. **Prefer `orbit_file_put_text` for text formats** — it is simpler, faster, and skips the commit step entirely.
+5. **Use binary uploads for formatting-sensitive output** — PDFs preserve layout and fonts; use them when visual fidelity matters.
+
+---
+
+## Limits
+
+| Limit | Value |
+|---|---|
+| Max binary file size | 50 MB |
+| Max text via `orbit_file_put_text` | 2 MB |
+| Signed URL expiry / upload timeout | 5 minutes |
+| Concurrent uploads of the same file | Not allowed |

@@ -1,0 +1,94 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "theme": "luma",
+  "name": "Orbit",
+  "colors": {
+    "primary": "#1ae39a",
+    "light": "#0c8d5e"
+  },
+  "favicon": "https://media.brand.dev/7e4be3f4-fe42-4a04-89fc-267b2a0e17c8.png",
+  "logo": {
+    "light": "/logo/light.svg",
+    "dark": "/logo/dark.svg"
+  },
+  "navbar": {
+    "links": [
+      {
+        "label": "Dashboard",
+        "href": "https://app.orbitagents.xyz"
+      }
+    ],
+    "primary": {
+      "type": "button",
+      "label": "Open Dashboard",
+      "href": "https://app.orbitagents.xyz"
+    }
+  },
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "docs/introduction",
+              "docs/quickstart",
+              "docs/core-concepts"
+            ]
+          },
+          {
+            "group": "Concepts",
+            "pages": [
+              "docs/trust-levels",
+              "docs/data-model",
+              "docs/architecture"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/integrations",
+              "guides/best-practices",
+              "guides/troubleshooting"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Overview",
+            "pages": [
+              "api/overview"
+            ]
+          },
+          {
+            "group": "Core Tools",
+            "pages": [
+              "api/heartbeat",
+              "api/events",
+              "api/results",
+              "api/decisions"
+            ]
+          },
+          {
+            "group": "Storage Tools",
+            "pages": [
+              "api/files",
+              "api/tables",
+              "api/search"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "footer": {
+    "socials": {
+      "x": "https://twitter.com/orbitagents",
+      "github": "https://github.com/orbitagents"
+    }
+  }
+}

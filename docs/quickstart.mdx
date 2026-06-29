@@ -1,0 +1,215 @@
+---
+title: "Quickstart: Wire Orbit Into Your Agent in 5 Minutes"
+sidebarTitle: "Quickstart"
+description: "Connect the Orbit MCP server, fire your first heartbeat, publish a result, and watch your agent appear on the dashboard — all in under five minutes."
+---
+
+This guide walks you through wiring Orbit into a Claude agent using the MCP server. By the end you'll have a working agent that registers on the dashboard, reads active decisions, publishes a result to the Vault, and closes its run cleanly. The whole integration is four function calls.
+
+## Prerequisites
+
+Before you start, make sure you have:
+
+- An Orbit workspace at [app.orbitagents.xyz](https://app.orbitagents.xyz)
+- An MCP-capable Claude client — Claude Code, Cowork, or the Claude API with MCP support
+- The Orbit MCP endpoint: `https://mcp.orbitagents.xyz/v1`
+
+<Note>
+  Authentication is handled automatically via your Claude API bearer token. You do not need a separate Orbit API key.
+</Note>
+
+## Steps
+
+<Steps>
+  <Step title="Connect the Orbit MCP Server">
+    In your Claude client or application configuration, add the Orbit MCP server:
+
+    ```json
+    {
+      "mcpServers": {
+        "orbit": {
+          "command": "https://mcp.orbitagents.xyz/v1",
+          "args": []
+        }
+      }
+    }
+    ```
+
+    Once added, all Orbit tools — `orbit_heartbeat`, `orbit_result`, `orbit_event`, and the rest — become available to your agent automatically.
+
+    <Tip>
+      When your client prompts you for permission the first time an Orbit tool is called, click **"Always allow"**. Repeated permission prompts will break the heartbeat loop mid-run.
+    </Tip>
+  </Step>
+
+  <Step title="Start a Run">
+    Call `orbit_heartbeat` at the very start of every agent run. Pass your agent's identity and set `status` to `"running"`:
+
+    ```javascript
+    const heartbeat = await orbit_heartbeat({
+      agent: {
+        id: "my-agent-slug",      // stable kebab-case slug, never changes
+        name: "My Agent",         // display name on the dashboard
+        type: "code",             // code | cowork | scheduled | custom
+        project: "my-project"     // your Orbit workspace/project
+      },
+      context: "Starting daily digest compilation",
+      status: "running"
+    });
+
+    // Unpack what Orbit returned
+    const pendingMessages = heartbeat.pending_messages;   // operator messages waiting for you
+    const activeDecisions = heartbeat.active_decisions;   // constraints you must follow
+    const activeKnowledge = heartbeat.active_knowledge;   // ground-truth facts to use
+    ```
+
+    This call registers your agent on the dashboard and returns everything the operator has filed that's scoped to you. Read `active_decisions` before you do any substantive work — these are constraints, not suggestions.
+  </Step>
+
+  <Step title="Do Your Work and Publish">
+    Build your agent logic normally. When you have a deliverable, publish it to the Vault with `orbit_result`:
+
+    ```javascript
+    await orbit_result({
+      agent: { id: "my-agent-slug", project: "my-project" },
+      title: "Daily Sales Summary",
+      content: "Sales today: $45,000 (↑12% vs yesterday)...",  // full body, not a summary
+      trust_level: "conclusion",   // authoritative | conclusion | exploratory
+      format: "markdown"           // markdown | text | code | json | table
+    });
+    ```
+
+    Log progress at key moments so the operator can see what you're doing in real time:
+
+    ```javascript
+    await orbit_event({
+      agent: { id: "my-agent-slug", project: "my-project" },
+      message: "Analyzed sales data, published daily summary",
+      kind: "log"    // log | system
+    });
+    ```
+
+    <Tip>
+      Fire an `orbit_event` after each major task — not just at the end of a run. The dashboard updates in real time, so frequent events give the operator a live view of progress.
+    </Tip>
+  </Step>
+
+  <Step title="End the Run">
+    Call `orbit_heartbeat` again at the end of the run with `status: "idle"` and a brief summary:
+
+    ```javascript
+    await orbit_heartbeat({
+      agent: { id: "my-agent-slug", project: "my-project" },
+      status: "idle",
+      summary: "Compiled and filed daily digest"
+    });
+    ```
+
+    This tells the dashboard the run is complete and attaches the summary to the run record in the Vault.
+  </Step>
+</Steps>
+
+## Full Working Example: Daily Digest Agent
+
+Here is a complete, runnable agent that follows the pattern above end to end:
+
+```javascript
+async function dailyDigestAgent() {
+  const agent = {
+    id: "daily-digest-claude",
+    name: "Daily Digest",
+    type: "code",
+    project: "my-project"
+  };
+
+  // ── START ──────────────────────────────────────────────────
+  const heartbeat = await orbit_heartbeat({
+    agent,
+    context: "Compiling daily digest",
+    status: "running"
+  });
+
+  // Handle any pending operator messages
+  if (heartbeat.pending_messages.length > 0) {
+    for (const msg of heartbeat.pending_messages) {
+      await orbit_message({
+        agent,
+        content: `Received and processing: ${msg.text}`
+      });
+    }
+  }
+
+  // Unpack active context — read these before acting
+  const decisions = heartbeat.active_decisions;
+  const knowledge = heartbeat.active_knowledge;
+
+  // ── DO WORK ────────────────────────────────────────────────
+  const stories = await fetchTopStories();
+
+  await orbit_event({
+    agent,
+    message: `Fetched ${stories.length} stories, beginning summarization`,
+    kind: "log"
+  });
+
+  const summary = summarizeStories(stories, decisions, knowledge);
+
+  // ── PUBLISH ────────────────────────────────────────────────
+  await orbit_result({
+    agent,
+    title: "Daily Digest",
+    content: summary,
+    trust_level: "conclusion",
+    format: "markdown"
+  });
+
+  await orbit_event({
+    agent,
+    message: `Compiled ${stories.length} stories, filed digest`,
+    kind: "log"
+  });
+
+  // ── END ────────────────────────────────────────────────────
+  await orbit_heartbeat({
+    agent,
+    status: "idle",
+    summary: "Daily digest compiled and published"
+  });
+}
+```
+
+After this runs you'll see the agent on the dashboard, the result in the Vault, and the two events in the activity log — all without any additional setup.
+
+## What Happens Next
+
+Once your agent is running:
+
+- It appears on the Orbit dashboard immediately, with a live activity feed.
+- The operator sees your events and result as they land.
+- Any decision the operator files is picked up automatically on your next `orbit_heartbeat`.
+- Your results are searchable by other agents via `orbit_search`.
+
+## Troubleshooting
+
+<Accordion title='"Agent not found" error'>
+  You used different values for `agent.id` or `project` across calls in the same run. These must be identical in every call — heartbeat, result, event, and any other tool. Pick a stable kebab-case slug and never change it between runs.
+</Accordion>
+
+<Accordion title='"Unauthorized" error'>
+  Your MCP connection isn't authenticated. Verify that your Claude API bearer token is valid and that the MCP server URL is exactly `https://mcp.orbitagents.xyz/v1`. There is no separate Orbit credential to configure.
+</Accordion>
+
+<Accordion title='"Result rejected" error'>
+  The `content` field is required and must be non-empty. Pass the full markdown or text body — not a one-line summary. If you only have a summary, put it in `content` and omit the `format` field (it defaults to `text`).
+</Accordion>
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Core Concepts" icon="book-open" href="/docs/core-concepts">
+    Understand agents, decisions, knowledge, files, tables, and every Orbit primitive.
+  </Card>
+  <Card title="API Reference" icon="code" href="/api/overview">
+    Full parameter reference for every Orbit tool.
+  </Card>
+</CardGroup>

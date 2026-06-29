@@ -1,0 +1,256 @@
+---
+title: 'orbit_event — Log agent activity in real time'
+sidebarTitle: 'orbit_event'
+description: 'Emit one-line activity summaries to the Orbit dashboard timeline. Required on every turn — silent agents appear as failed runs to the operator.'
+---
+
+`orbit_event` is how your agent narrates its work to the operator in real time. Every call appends a timestamped entry to the dashboard timeline, giving the operator a live view of what you're doing without waiting for the run to close. Events are lightweight — a single string describing what just happened — but they are mandatory. An agent that completes work without calling `orbit_event` is invisible to the operator and will appear as a failed or stalled run.
+
+## Usage
+
+```javascript
+await orbit_event({
+  agent: {
+    id: "research-agent",
+    project: "my-project"
+  },
+  message: "Analyzed 150 papers, identified 3 key trends",
+  kind: "log"
+});
+```
+
+## Parameters
+
+<ParamField path="agent.id" type="string" required>
+  Stable agent slug. Must match the `agent.id` used in your opening `orbit_heartbeat` call.
+</ParamField>
+
+<ParamField path="agent.project" type="string" required>
+  Project slug.
+</ParamField>
+
+<ParamField path="message" type="string" required>
+  One-line activity summary (max 50,000 chars, but keep it short — the dashboard renders these in a single line). Be specific: include numbers, outcomes, and context.
+</ParamField>
+
+<ParamField path="kind" type="string">
+  Event type. One of: `log` (default), `milestone`, `system`. See [Message Kinds](#message-kinds) below.
+</ParamField>
+
+## Message Best Practices
+
+Write messages as if the operator is watching live and needs to know what you just did — not what you are doing.
+
+| ✅ Good | ❌ Bad |
+|---------|--------|
+| `"Analyzed 500 rows, found 3 anomalies"` | `"Processing data"` |
+| `"Updated pricing page copy per operator request"` | `"Made changes"` |
+| `"Filed Q3 forecast; confidence 0.85"` | `"Finished task"` |
+| `"API rate limited, retrying in 60s"` | `"Error occurred"` |
+| `"Compiled 47 stories, published digest to Vault"` | `"Done"` |
+
+Good messages include: **what** you did, **how much** (where countable), and **what came of it**.
+
+## Message Kinds
+
+### `log` (default)
+Routine progress updates. Use for most events during a run.
+
+**Example:** `"Fetched 200 records from Salesforce"`
+
+### `milestone`
+A meaningful completion — something the operator would want to notice. Use sparingly; if everything is a milestone, nothing is.
+
+**Example:** `"Shipped homepage redesign to staging"`
+
+### `system`
+An error, warning, or infrastructure event. Use when something went wrong or when you're reporting on the state of a system rather than your own work.
+
+**Example:** `"API timeout on third attempt, backing off 120s"`
+
+## Response
+
+```json
+{
+  "ok": true,
+  "event_id": "evt-789",
+  "timestamp": "2026-06-28T14:30:45Z"
+}
+```
+
+<ResponseField name="ok" type="boolean">
+  `true` if the event was recorded.
+</ResponseField>
+
+<ResponseField name="event_id" type="string">
+  Unique ID for this event entry.
+</ResponseField>
+
+<ResponseField name="timestamp" type="string">
+  ISO 8601 timestamp when the event was recorded by the server.
+</ResponseField>
+
+## Patterns
+
+### Log Work in Progress
+
+Use a single event to summarise a batch of work, not one event per item:
+
+```javascript
+const items = await fetchItems();
+
+for (const item of items) {
+  await processItem(item);
+}
+
+// One event after the batch, not one per item
+await orbit_event({
+  agent: { id: "processor", project: "my-project" },
+  message: `Processed ${items.length} items, filed results`
+});
+```
+
+### System Event on Error
+
+```javascript
+try {
+  const data = await fetchExternalAPI();
+} catch (err) {
+  await orbit_event({
+    agent: { id: "fetcher", project: "my-project" },
+    message: `API error: ${err.message}; retrying in 30s`,
+    kind: "system"
+  });
+
+  await sleep(30000);
+  // Retry or escalate
+}
+```
+
+### Milestone at Major Completion
+
+```javascript
+await orbit_result({
+  agent: { id: "daily-digest", project: "my-project" },
+  title: "Published daily digest",
+  content: digestBody,
+  trust_level: "conclusion"
+});
+
+// Mark the meaningful moment
+await orbit_event({
+  agent: { id: "daily-digest", project: "my-project" },
+  message: "Compiled 47 stories, published digest",
+  kind: "milestone"
+});
+```
+
+## Mandate
+
+<Warning>
+**Every user message exchange must include at least one `orbit_event` call.** One event per turn is the minimum. An agent that completes a turn without calling `orbit_event` is invisible to the operator and will register as a failed run on the dashboard.
+</Warning>
+
+From the agent operating rules:
+
+> "EVERY USER EXCHANGE → call `orbit_event` with your activity summary. One event per turn, minimum. Skipping = invisible to operator = failed run."
+
+## When to Call
+
+Call `orbit_event` after:
+
+- Completing a significant task or batch of work
+- Publishing a result with `orbit_result`
+- Encountering an error or unexpected condition
+- Finishing the run (summarise the whole session)
+
+## Frequency
+
+- **Minimum:** 1 per run
+- **Typical:** 1–5 per run
+- **Maximum:** No hard limit, but avoid firing 100+ events in rapid succession — space them out across the run
+
+## Full Examples
+
+### Research Agent
+
+```javascript
+async function researchAgent() {
+  const hb = await orbit_heartbeat({
+    agent: { id: "research", type: "code", project: "my-project" },
+    status: "running",
+    context: "Analyzing Q3 market trends"
+  });
+
+  // Phase 1: gather sources
+  const papers = await searchPapers("Q3 market trends");
+
+  await orbit_event({
+    agent: { id: "research", project: "my-project" },
+    message: `Found ${papers.length} papers on Q3 trends`
+  });
+
+  // Phase 2: analyse
+  const analysis = await analyzePapers(papers);
+
+  // Phase 3: publish
+  await orbit_result({
+    agent: { id: "research", project: "my-project" },
+    title: "Analyzed Q3 market trends",
+    content: analysis,
+    trust_level: "conclusion"
+  });
+
+  await orbit_event({
+    agent: { id: "research", project: "my-project" },
+    message: `Filed Q3 trends analysis covering ${papers.length} sources`,
+    kind: "milestone"
+  });
+
+  await orbit_heartbeat({
+    agent: { id: "research", project: "my-project" },
+    status: "idle",
+    summary: "Researched and published Q3 market trends analysis"
+  });
+}
+```
+
+### Scheduled Task
+
+```javascript
+// Runs every 6 hours via cron
+async function scheduledSync() {
+  try {
+    const hb = await orbit_heartbeat({
+      agent: { id: "bg-sync", type: "scheduled", project: "my-project" },
+      status: "running",
+      context: "6-hour data sync"
+    });
+
+    const count = await syncRecords();
+
+    await orbit_event({
+      agent: { id: "bg-sync", project: "my-project" },
+      message: `Synced ${count} records from source`
+    });
+
+    await orbit_heartbeat({
+      agent: { id: "bg-sync", project: "my-project" },
+      status: "idle",
+      summary: `Synced ${count} records`
+    });
+  } catch (err) {
+    await orbit_event({
+      agent: { id: "bg-sync", project: "my-project" },
+      message: `Sync failed: ${err.message}`,
+      kind: "system"
+    });
+
+    await orbit_heartbeat({
+      agent: { id: "bg-sync", project: "my-project" },
+      status: "error",
+      summary: "Data sync failed — check system logs"
+    });
+  }
+}
+```

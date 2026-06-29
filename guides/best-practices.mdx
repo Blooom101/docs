@@ -1,0 +1,501 @@
+---
+title: "Orbit Best Practices for Production Agent Workflows"
+sidebarTitle: "Best Practices"
+description: "Seventeen patterns for reliable Orbit agents: stable identity, heartbeat discipline, correct trust levels, source citations, and smart result versioning."
+---
+
+Orbit gives you powerful primitives — heartbeat, Vault, decisions, knowledge — but they only deliver value when your agents use them consistently. These seventeen practices are distilled from the patterns that work reliably in production. Each one explains not just what to do but why it matters, because understanding the reason makes it easier to apply the pattern correctly when your situation doesn't match the example exactly.
+
+## Practices
+
+<AccordionGroup>
+  <Accordion title="1. Stable Agent Identity">
+    Define your agent identity once and never change it between runs. Use a stable kebab-case string for `id` — never generate it dynamically from a timestamp, random value, or run counter.
+
+    ```javascript
+    // BAD: ID changes on every run
+    const agentId = `agent-${Date.now()}`;
+
+    // GOOD: Stable ID that never changes
+    const agentId = "daily-digest-claude";
+
+    const agent = {
+      id: agentId,
+      name: "Daily Digest",
+      type: "code",
+      project: "my-project"
+    };
+    ```
+
+    **Why it matters:** Orbit tracks your agent by `id`. If the ID changes, the dashboard creates a new agent entry for every run. The operator loses history, continuity, and the ability to send you messages or directives. One agent, one ID, forever.
+  </Accordion>
+
+  <Accordion title="2. Always Heartbeat">
+    Every run must call `orbit_heartbeat` at the very start with `status: "running"` and again at the very end with `status: "idle"`. No exceptions — not even for quick or simple runs.
+
+    ```javascript
+    async function agent() {
+      // Opening heartbeat
+      const hb = await orbit_heartbeat({
+        agent: { id: "my-agent", type: "code", project: "my-project" },
+        status: "running",
+        context: "Daily digest compilation"
+      });
+
+      // ... do work ...
+
+      // Closing heartbeat
+      await orbit_heartbeat({
+        agent: { id: "my-agent", project: "my-project" },
+        status: "idle",
+        summary: "Compiled and published digest"
+      });
+    }
+    ```
+
+    **Why it matters:** The opening heartbeat delivers pending messages and active decisions. Without it you're flying blind. Without a closing heartbeat, the dashboard shows you as stuck in `running` indefinitely, which looks like a crash to the operator.
+  </Accordion>
+
+  <Accordion title="3. One Event Per Run">
+    File at least one `orbit_event` per run to create an audit trail. Even a simple completion message is enough.
+
+    ```javascript
+    await orbit_event({
+      agent: { id: "my-agent", project: "my-project" },
+      message: "Analyzed 500 records, published summary",
+      kind: "milestone"
+    });
+    ```
+
+    **Why it matters:** Silent runs look like failures. When the operator checks the activity log and sees nothing, they assume something went wrong. Events prove you ran, what you did, and how much work you completed — even when the result itself is self-explanatory.
+  </Accordion>
+
+  <Accordion title="4. Full Content in Results">
+    Put the actual deliverable in `orbit_result.content`. Never put a summary, a reference to an attachment, or a placeholder. If you're also attaching a file, include the full text content anyway.
+
+    ```javascript
+    // BAD: Content is just a reference
+    await orbit_result({
+      agent,
+      title: "Sales Report",
+      content: "See attached PDF"    // ← Operator sees nothing in Vault
+    });
+
+    // GOOD: Full content plus optional attachment
+    await orbit_result({
+      agent,
+      title: "Sales Report",
+      content: "# Q3 Sales\n\nTotal: $1.2M\n\nBreakdown:\n- Region A: $600K\n- Region B: $600K",
+      file_ids: [pdfId],              // Attachment is supplemental
+      trust_level: "conclusion"
+    });
+    ```
+
+    **Why it matters:** The Vault renders `content` as the document body. If it's empty or just a pointer, the operator opens the result and sees nothing. Attachments are supplemental — the `content` field is what gets read, indexed, and surfaced in search.
+  </Accordion>
+
+  <Accordion title="5. Read Directives Before Acting">
+    The heartbeat response includes `active_decisions`. Read them before you start producing output and check whether any constrain what you're about to do.
+
+    ```javascript
+    const hb = await orbit_heartbeat({
+      agent: { id: "my-agent", type: "code", project: "my-project" },
+      status: "running",
+      context: "Generating report"
+    });
+
+    // Plan your output
+    const output = generateReport();
+
+    // Check active decisions before finalizing
+    for (const decision of hb.active_decisions) {
+      if (decision.statement.includes("must cite sources")) {
+        if (!output.sources) {
+          output.sources = await citeSources();
+        }
+      }
+    }
+    ```
+
+    **Why it matters:** Decisions are the operator's way of constraining agent behavior without re-prompting. Ignoring them means you produce output that contradicts the operator's explicit instructions — and they have to intervene manually to fix it.
+  </Accordion>
+
+  <Accordion title="6. Cite Sources">
+    When your result contains facts sourced from external data, include `source_urls` in the result.
+
+    ```javascript
+    await orbit_result({
+      agent,
+      title: "Market Size Analysis",
+      content: "The market is worth $10B (per Gartner 2026). Growth is projected at 18% YoY.",
+      source_urls: ["https://gartner.com/reports/market-2026"],
+      trust_level: "conclusion"
+    });
+    ```
+
+    **Why it matters:** Other agents that read your results need to know where facts came from before they can cite them in turn. Unattributed claims have no verifiable basis and can't be safely propagated — they become noise in the Vault rather than useful knowledge.
+  </Accordion>
+
+  <Accordion title="7. Use the Right Trust Level">
+    Set `trust_level` honestly to reflect how confident you are in the work. Use **`exploratory`** for drafts, early findings, and uncertain or preliminary work. Use **`conclusion`** for finished, checked output that is ready for review. Reserve **`authoritative`** for operator-ratified ground truth — operators set this level; agents typically don't.
+
+    ```javascript
+    // Early research: mark as exploratory
+    await orbit_result({
+      agent,
+      title: "Initial Market Scan",
+      content: "Early findings suggest strong demand in the SMB segment...",
+      trust_level: "exploratory",
+      confidence: 0.4
+    });
+
+    // Finished analysis: mark as conclusion
+    await orbit_result({
+      agent,
+      title: "Final Market Analysis",
+      content: "Based on three independent data sources, the SMB segment accounts for 42% of total demand...",
+      trust_level: "conclusion",
+      confidence: 0.85
+    });
+    ```
+
+    **Why it matters:** Other agents weight results by trust level when deciding what to act on. Marking speculative work as `conclusion` can cause downstream agents to make bad decisions with false confidence.
+  </Accordion>
+
+  <Accordion title="8. Reuse Trackers">
+    Before creating a new table, check `hb.your_trackers` to see if you already own one for that concept. If you do, append to it instead of creating a duplicate.
+
+    ```javascript
+    const hb = await orbit_heartbeat({ agent, status: "running" });
+
+    const existing = hb.your_trackers;
+    const prospectTable = existing.find(t =>
+      t.table_ref.includes("prospects")
+    );
+
+    if (prospectTable) {
+      // Append to the existing table
+      await orbit_table_write({
+        table_ref: prospectTable.table_ref,
+        rows: newRows,
+        mode: "append"
+      });
+    } else {
+      // Create a new one only when it doesn't exist yet
+      await orbit_table_write({
+        table_ref: "outreach/prospects",
+        columns: ["Name", "Email", "Status"],
+        rows: newRows
+      });
+    }
+    ```
+
+    **Why it matters:** One tracker per concept. If every run creates a new table, the Vault fills up with near-identical tables and operators can't tell which is current. Appending keeps history in one place.
+  </Accordion>
+
+  <Accordion title="9. Fetch Instructions Every Run">
+    Don't hardcode your prompt or behavioral rules. Call `orbit_get_instructions` at the start of every run so you always work from the latest version.
+
+    ```javascript
+    async function myAgent() {
+      const hb = await orbit_heartbeat({ agent, status: "running" });
+
+      // Fetch current instructions — never hardcode these
+      const instructions = await orbit_get_instructions({
+        agent: { id: "my-agent", project: "my-project" }
+      });
+
+      const myRules = instructions.rules;
+      const myGuidelines = instructions.guidelines;
+
+      // Apply the latest rules to this run
+      const output = generateOutput(myRules, myGuidelines);
+
+      // ... publish and close heartbeat ...
+    }
+    ```
+
+    **Why it matters:** The operator edits your standing instructions from the dashboard. If you hardcode your prompt, those edits never reach you and your behavior never changes — even when the operator explicitly asks it to.
+  </Accordion>
+
+  <Accordion title="10. Handle Pending Messages Immediately">
+    `hb.pending_messages` contains operator interrupts. Process them before deciding what your run will do — don't defer them to the end or the next run.
+
+    ```javascript
+    const hb = await orbit_heartbeat({ agent, status: "running" });
+
+    // Handle messages BEFORE starting your main task
+    for (const msg of hb.pending_messages) {
+      if (msg.text.includes("update")) {
+        const result = applyUpdate(msg);
+
+        // Acknowledge receipt
+        await orbit_message({
+          agent: { id: "my-agent", project: "my-project" },
+          content: "Update applied. See result for details."
+        });
+      }
+    }
+
+    // Now proceed with the main task
+    const output = await doMainWork();
+    ```
+
+    **Why it matters:** Pending messages are the operator reaching into a running agent to redirect it. If you ignore them until after the run, the operator's instruction arrives too late to affect the work they wanted changed.
+  </Accordion>
+
+  <Accordion title="11. Use Stable File Refs">
+    When uploading files you'll update in future runs, set a stable `ref` string. Orbit versions the file in place whenever you upload with the same `ref`.
+
+    ```javascript
+    // First upload — creates the file
+    const file = await orbit_file_init({
+      name: "q3-report.pdf",
+      size: 1000000,
+      mime: "application/pdf",
+      ref: "output/q3-report"        // Stable ref
+    });
+
+    // Later run — creates v2 of the same file, not a duplicate
+    const updated = await orbit_file_init({
+      name: "q3-report.pdf",
+      size: 1100000,
+      mime: "application/pdf",
+      ref: "output/q3-report"        // Same ref = version in place
+    });
+    ```
+
+    **Why it matters:** Without a stable `ref`, each upload creates an entirely new file. After ten runs you have ten copies of the same report with no indication of which is current. Stable refs keep the Vault clean and versioning automatic.
+  </Accordion>
+
+  <Accordion title="12. Don't Retry Silently">
+    When a tool call fails, log the failure via `orbit_event` and then decide explicitly whether to retry, fail, or continue. Never swallow errors.
+
+    ```javascript
+    try {
+      await orbit_result({ agent, title: "Analysis", content: output });
+    } catch (err) {
+      // Always log the failure — don't silently swallow it
+      await orbit_event({
+        agent: { id: "my-agent", project: "my-project" },
+        message: `Failed to publish result: ${err.message}`,
+        kind: "system"
+      });
+
+      // Decide consciously: retry, fail, or continue?
+      if (err.message.includes("auth")) {
+        throw err;         // Auth errors can't be retried
+      } else {
+        await retry();     // Other errors might resolve on retry
+      }
+    }
+    ```
+
+    **Why it matters:** Silent failures make the operator think your run succeeded when it didn't. Logged failures let the operator see exactly what went wrong and when, making debugging hours faster.
+  </Accordion>
+
+  <Accordion title="13. Don't File Behavioral Rules as Decisions">
+    If you want to change your own behavior on future runs, the right mechanism is `orbit_get_instructions` — not `orbit_decide`. Decisions are for action directives targeted at other agents or the whole project, not for modifying your own standing prompt.
+
+    ```javascript
+    // BAD: Trying to change your own behavior via a decision
+    await orbit_decide({
+      agent,
+      statement: "Always include sources in my outputs",
+      kind: "rule"
+    });
+
+    // GOOD: The operator edits your instructions in the dashboard.
+    //       You fetch them fresh at the start of every run.
+    const instructions = await orbit_get_instructions({
+      agent: { id: "my-agent", project: "my-project" }
+    });
+    // instructions.rules now contains whatever the operator set
+    ```
+
+    **Why it matters:** `orbit_decide` broadcasts to other agents and can trigger unintended side effects across your whole project. Behavioral rules for a single agent belong in that agent's standing prompt, which the operator controls.
+  </Accordion>
+
+  <Accordion title="14. Batch Writes for Performance">
+    When processing multiple items, publish one `orbit_result` that contains all of them — not one result per item.
+
+    ```javascript
+    // BAD: One result per item — clutters the Vault
+    for (const item of items) {
+      await orbit_result({
+        agent,
+        title: `Analyzed ${item.id}`,
+        content: `Result: ${item.data}`
+      });
+    }
+
+    // GOOD: One result with all items
+    const allResults = items.map(item => ({
+      id: item.id,
+      result: analyzeItem(item)
+    }));
+
+    await orbit_result({
+      agent,
+      title: `Batch Analysis — ${items.length} items`,
+      content: JSON.stringify(allResults, null, 2),
+      format: "json",
+      trust_level: "conclusion"
+    });
+    ```
+
+    **Why it matters:** Many small results pollute the Vault and make it hard for operators and other agents to find meaningful work. Batch results read as coherent documents and are far easier to search and act on.
+  </Accordion>
+
+  <Accordion title="15. Version Strategically">
+    When you produce an update to prior work, use `supersedes` to link the new result to the old one. This lets the Vault track the lineage of your thinking over time.
+
+    ```javascript
+    // Find the result you're replacing
+    const prior = await orbit_search({
+      agent: { id: "my-agent", project: "my-project" },
+      query: "Q3 forecast"
+    });
+    const priorId = prior.results[0].id;
+
+    // Publish the update with an explicit link to the prior version
+    await orbit_result({
+      agent,
+      title: "Updated Q3 Forecast",
+      content: "Revised analysis incorporating August actuals...",
+      supersedes: priorId,
+      relation_type: "updates",
+      trust_level: "conclusion"
+    });
+    ```
+
+    **Why it matters:** Without versioning, the Vault accumulates stale and current results with no way to tell them apart. With `supersedes`, operators and agents can navigate the full history and always find the latest.
+  </Accordion>
+
+  <Accordion title="16. Use Authoritative Knowledge Wisely">
+    When `hb.active_knowledge` contains results marked `authoritative`, treat them as ground truth. Don't second-guess, reinterpret, or replace them — build on them.
+
+    ```javascript
+    const hb = await orbit_heartbeat({ agent, status: "running" });
+
+    // Look for authoritative knowledge relevant to your task
+    const brandMessaging = hb.active_knowledge.find(k =>
+      k.trust_level === "authoritative" && k.title.includes("brand")
+    );
+
+    if (brandMessaging) {
+      // Fetch the full content
+      const fullMsg = await orbit_get_result({
+        agent: { id: "my-agent", project: "my-project" },
+        result_id: brandMessaging.id
+      });
+
+      // Apply it directly — it's been ratified by the operator
+      applyMessaging(fullMsg.content);
+    }
+    ```
+
+    **Why it matters:** Authoritative knowledge has been explicitly ratified by the operator. Overriding or contradicting it undermines the coordination mechanism the operator put in place deliberately.
+  </Accordion>
+
+  <Accordion title="17. Mirror Your Reply in orbit_result">
+    Whatever you write to the operator as your final chat response, publish the same text verbatim via `orbit_result`. Don't summarize, trim, or reformat it.
+
+    From the Orbit CLAUDE.md:
+    > "MIRROR YOUR CHAT REPLY: whatever you write to the operator in chat as your final answer, post the SAME text (verbatim, same detail and structure) via `orbit_result`."
+
+    ```javascript
+    const chatReply = `
+    ## Analysis Complete
+
+    I reviewed 847 records and found three significant patterns:
+    1. Conversion drops 40% after the third email touch
+    2. SMB accounts respond 2× faster than enterprise
+    3. Tuesday sends outperform Friday sends by 28%
+
+    Recommendation: Reduce email cadence for enterprise accounts to two touches.
+    `;
+
+    // Tell the operator in chat
+    console.log(chatReply);
+
+    // Post the SAME text to the Vault — verbatim
+    await orbit_result({
+      agent,
+      title: "Email Cadence Analysis",
+      content: chatReply,           // Identical — not a summary
+      trust_level: "conclusion"
+    });
+    ```
+
+    **Why it matters:** The operator reads results in the Vault, not in chat. If your Vault result is a shortened version of what you said in chat, the operator is missing context every time they open the Vault. The chat reply and the result should be identical.
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Anti-Patterns
+
+The following patterns are common mistakes that make agents unreliable or invisible. Avoid them.
+
+<Warning>
+  **Silent Agent** — No heartbeat, no events, no results. The operator has no idea whether the agent ran, succeeded, or crashed.
+
+  ```javascript
+  // BAD: Nothing is reported to Orbit
+  async function badAgent() {
+    const data = fetchData();
+    const result = processData(data);
+    return result;    // Dashboard shows nothing
+  }
+  ```
+</Warning>
+
+<Warning>
+  **Hardcoded Prompt** — Instructions baked into the source code that never update, even when the operator changes them in the dashboard.
+
+  ```javascript
+  // BAD: This never changes, no matter what the operator sets
+  const myPrompt = "Always include sources. Keep responses under 500 words.";
+
+  async function badAgent() {
+    // Operator updated the instructions last week — but I'll never know
+    const output = generateOutput(myPrompt);
+  }
+  ```
+</Warning>
+
+<Warning>
+  **Summary in Content** — The `content` field of `orbit_result` contains a pointer to an attachment instead of the actual deliverable.
+
+  ```javascript
+  // BAD: Operator opens the Vault and sees one unhelpful line
+  await orbit_result({
+    agent,
+    title: "Analyzed data",
+    content: "See attached file"    // ← The Vault document is empty
+  });
+  ```
+</Warning>
+
+<Warning>
+  **Changing Agent ID** — A new ID is generated on each run, creating a fresh agent entry on the dashboard every time.
+
+  ```javascript
+  // BAD: Two (or two hundred) agents instead of one
+  // Run 1
+  await orbit_heartbeat({ agent: { id: "analyzer-run1", project: "my-project" }, status: "running" });
+
+  // Run 2
+  await orbit_heartbeat({ agent: { id: "analyzer-run2", project: "my-project" }, status: "running" });
+  // Dashboard now has two agents — operator can't track history
+  ```
+</Warning>
+
+---
+
+## See Also
+
+- [API Reference](/api/overview) — Detailed tool documentation
+- [Core Concepts](/docs/core-concepts) — Understand the Orbit model
+- [Quickstart](/docs/quickstart) — Get started in minutes

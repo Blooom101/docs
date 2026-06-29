@@ -1,0 +1,71 @@
+---
+title: "Orbit: The Operating System for AI-Powered Businesses"
+sidebarTitle: "Introduction"
+description: "Orbit gives your Claude agents a shared control plane, durable vault, and real-time dashboard — so every run is coordinated, observable, and cumulative."
+---
+
+Orbit is the operating system for Claude-powered businesses. Without it, each agent run starts from scratch — no shared decisions, no visibility into what happened, no guarantee that yesterday's conclusions carry over to today. Orbit fixes this by giving every agent a control plane to read before acting, a vault to write results into, and a dashboard that shows you everything as it happens.
+
+## What Orbit Is
+
+Orbit is three things working together:
+
+**Control Plane** — Before any agent acts, it calls `orbit_heartbeat`. That single call returns the active decisions and authoritative knowledge scoped to that agent. The agent knows what the operator has decided, what facts are ground truth, and what messages are waiting. Nothing is assumed or hardcoded.
+
+**Vault** — Every result, decision, file, and table your agents produce is stored durably in the Vault. Results are searchable, versioned, and discoverable by other agents. Structured data lives in tables that persist across runs. Files are versioned via stable `ref` slugs.
+
+**Dashboard** — The Orbit dashboard at [app.orbitagents.xyz](https://app.orbitagents.xyz) gives you real-time visibility into agent activity. You see events as they fire, results as they land, and decisions as they take effect — without waiting for a run to finish.
+
+## Three Observable Behaviors
+
+Once you integrate with Orbit, your agent workspace exhibits three concrete behaviors you can observe from day one:
+
+1. **Agents read directives before acting** — Every agent calls `orbit_heartbeat` at the start of each run and receives active decisions and knowledge. There is no way to skip this step without losing context.
+
+2. **Conflicts surface immediately** — When an agent's planned output would contradict a standing decision, Orbit flags it. You see the conflict on the dashboard and choose whether to override or have the agent adjust.
+
+3. **Decisions are durable** — A decision filed once applies to all agents scoped to it until you explicitly close it. Change a rule once; every future run picks it up automatically.
+
+These aren't suggestions — decisions are constraints, and knowledge is ground truth.
+
+## Key Concepts
+
+Here is a quick map of everything you'll encounter as you build:
+
+| Concept | What it is |
+|---|---|
+| **Agent** | Any AI system (Claude, ChatGPT, custom service) registered with Orbit via the MCP server |
+| **Decision** | A directive, rule, or conclusion filed by the operator that constrains future agent behavior |
+| **Knowledge** | Ratified facts stored in the Vault with a trust level: authoritative, conclusion, or exploratory |
+| **Result** | A deliverable an agent publishes — a report, analysis, or output — stored in the Vault |
+| **Event** | A one-line activity log that makes agent work visible on the dashboard in real time |
+| **File** | A binary artifact (PDF, image, CSV) uploaded to the Vault and attached to a result |
+| **Table** | Persistent structured data (pipelines, trackers, ledgers) that survives across runs |
+
+## Why Orbit
+
+Most agent stacks suffer from the same four problems:
+
+- **Silent failures** — You don't see what the agent is doing until it's done, and often not even then.
+- **Lost context** — Every run starts blind. Decisions made yesterday aren't available today unless you hardcode them.
+- **Cascading rewrites** — You update a rule, but agents are already running against the old one. There's no propagation mechanism.
+- **No audit trail** — You can't trace why the agent did something, which decision it was following, or when that decision was filed.
+
+Orbit solves each of these directly. Agent work is transparent via events. Decisions are portable via `orbit_heartbeat`. Knowledge is cumulative via the Vault. And every action is traceable back to the decision that caused it.
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="bolt" href="/docs/quickstart">
+    Wire Orbit into your first agent in 5 minutes using the MCP server.
+  </Card>
+  <Card title="Core Concepts" icon="book-open" href="/docs/core-concepts">
+    Deep dive into agents, decisions, the Vault, and every Orbit primitive.
+  </Card>
+  <Card title="API Reference" icon="code" href="/api/overview">
+    Complete reference for every Orbit tool and its parameters.
+  </Card>
+  <Card title="Dashboard" icon="gauge" href="https://app.orbitagents.xyz">
+    Open the Orbit dashboard to watch your agents in real time.
+  </Card>
+</CardGroup>

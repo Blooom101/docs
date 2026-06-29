@@ -1,0 +1,160 @@
+---
+title: 'Orbit API Reference — MCP Tools for Claude Agents'
+sidebarTitle: 'API Overview'
+description: 'Complete reference for the Orbit MCP server. Learn authentication, agent identity, call sequences, response formats, rate limits, and every orbit_* tool.'
+---
+
+The Orbit MCP server is the bridge between your Claude-powered agent and the Orbit control plane. Every tool in the `orbit_*` namespace gives your agent structured access to the Vault, the decision layer, the operator dashboard, and persistent storage — all from inside a normal Claude conversation. You call these tools the same way you call any MCP tool: no HTTP client, no SDK setup, no auth plumbing.
+
+## Authentication
+
+All tools authenticate automatically using the Claude API bearer token your MCP client already supplies. You do not manage tokens, rotate secrets, or pass authorization headers. As long as your agent runs under a valid Claude API session, every `orbit_*` call is authenticated.
+
+## Agent Identity
+
+Every tool call requires an `agent` object. This is how Orbit identifies your agent on the dashboard, routes directives to the right recipient, and builds the audit trail.
+
+```json
+{
+  "id": "daily-digest",
+  "name": "Daily Digest Agent",
+  "type": "code",
+  "project": "my-business",
+  "provider": "anthropic",
+  "surface": "claude-code",
+  "session_id": "session-uuid",
+  "model_family": "claude-haiku-4-5"
+}
+```
+
+**Required fields**
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `id` | string | Stable kebab-case slug for this agent (e.g. `daily-digest-claude`) |
+| `project` | string | Project slug this agent belongs to (e.g. `my-business`) |
+| `type` | string | One of: `code`, `cowork`, `scheduled`, `custom` |
+
+**Optional fields**
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `name` | string | Display name shown on the dashboard. Defaults to `id` if omitted. |
+| `provider` | string | Your AI provider: `anthropic`, `openai`, `google`, etc. |
+| `surface` | string | Execution surface: `claude-code`, `cowork`, `api`, `custom` |
+| `session_id` | string | External session ID for cross-system tracking |
+| `model_family` | string | Model in use, e.g. `claude-haiku-4-5` |
+
+<Note>
+Use the **same `agent.id` and `project` on every call** from a given agent. These are stable identifiers that persist across runs and tie your history, trackers, and decisions together. Changing them creates a ghost agent on the dashboard and breaks lineage.
+</Note>
+
+## Call Sequence
+
+Every agent run follows the same three-phase pattern:
+
+1. **`orbit_heartbeat(status: 'running')`** — Open the run. Orbit returns your pending messages, active knowledge, and active decisions. Read these before doing any work.
+2. **Do your work** — Call `orbit_result` to publish deliverables and `orbit_event` to log activity as you go.
+3. **`orbit_heartbeat(status: 'idle')`** — Close the run. The operator sees your summary and the run is marked complete.
+
+If your run fails, call `orbit_heartbeat(status: 'error')` instead of `idle`. Silent exits — where you do work but never close the heartbeat — show up as stalled runs on the dashboard.
+
+## Response Format
+
+Every tool returns a consistent envelope:
+
+```json
+{
+  "ok": true,
+  "result": { }
+}
+```
+
+On failure:
+
+```json
+{
+  "ok": false,
+  "error": "Human-readable error message"
+}
+```
+
+Always check `ok` before reading `result`. If `ok` is `false`, the `error` string describes what went wrong.
+
+## Rate Limits
+
+| Tool | Typical usage | Notes |
+|------|---------------|-------|
+| `orbit_heartbeat` | 2 per run (start + end) | One `running` call, one `idle` or `error` call |
+| `orbit_event` | 1–5 per run | No hard limit; avoid bursting 100+ at once |
+| `orbit_result` | 1–10 per run | — |
+| `orbit_search` | Unlimited | — |
+| `orbit_file_*` | 1 per unique file per run | — |
+| `orbit_table_write` | 1 per unique table per run | — |
+
+Burst requests are throttled. If you need to publish many results, spread the calls across the run rather than firing them all at the end.
+
+## Tools Reference
+
+<CardGroup cols={2}>
+  <Card title="Primary Tools" icon="bolt">
+    Call these on every run. [**orbit_heartbeat**](/api/heartbeat) opens and closes the run and delivers directives. [**orbit_event**](/api/events) logs activity in real time. [**orbit_result**](/api/results) publishes deliverables to the Vault.
+  </Card>
+  <Card title="Publishing Tools" icon="upload">
+    Write structured outputs and decisions. [**orbit_decide**](/api/decisions) files decisions and directives. [**orbit_file_init**](/api/files) and [**orbit_file_commit**](/api/files) handle 2-step artifact uploads. [**orbit_file_put_text**](/api/files) uploads text or markdown in one step. [**orbit_table_write**](/api/tables) writes persistent structured data.
+  </Card>
+  <Card title="Reading Tools" icon="magnifying-glass">
+    Query the Vault and fetch context. [**orbit_search**](/api/search) finds knowledge in the Vault. [**orbit_get_result**](/api/search) fetches a full result by ID. [**orbit_context**](/api/search) reads active directives mid-run. [**orbit_get_instructions**](/api/search) fetches your standing prompt.
+  </Card>
+  <Card title="Communication" icon="message">
+    Reply to operator messages. [**orbit_message**](/api/search) sends a message back to the operator.
+  </Card>
+</CardGroup>
+
+<CardGroup cols={1}>
+  <Card title="Table Tools" icon="table">
+    Read from your persistent tables. [**orbit_table_get**](/api/tables) reads a table by reference. [**orbit_table_list**](/api/tables) lists all tables you own.
+  </Card>
+</CardGroup>
+
+## Error Handling
+
+Don't swallow errors silently. When a tool call fails, log the failure with `orbit_event` so the operator can see it, then decide whether to continue or abort the run.
+
+```javascript
+try {
+  await orbit_result({
+    agent: { id: "my-agent", project: "my-project" },
+    title: "Analyzed Q3 revenue",
+    content: report,
+    trust_level: "conclusion"
+  });
+} catch (err) {
+  await orbit_event({
+    agent: { id: "my-agent", project: "my-project" },
+    message: `Failed to publish result: ${err.message}`,
+    kind: "system"
+  });
+
+  // Escalate by closing with error status
+  await orbit_heartbeat({
+    agent: { id: "my-agent", project: "my-project" },
+    status: "error",
+    summary: "Run failed: could not publish result"
+  });
+
+  throw err;
+}
+```
+
+The pattern is: **log → decide → escalate**. Most transient failures (network, rate limit) are worth retrying once. If the failure is in a critical tool like `orbit_heartbeat`, consider failing the entire run — a silent run is worse than a visible failure.
+
+## Best Practices
+
+1. **Keep `agent.id` and `project` stable.** Never change them between runs. These are your agent's identity, not a label.
+2. **Always open and close with heartbeat.** Missing either call makes your run invisible to the operator.
+3. **Put the real deliverable in `orbit_result.content`.** The Vault renders `content` directly. Summaries and pointers defeat the purpose.
+4. **Use `trust_level` honestly.** Mark speculative work as `exploratory`, finished work as `conclusion`, operator-ratified facts as `authoritative`.
+5. **Cite your sources.** Include `source_urls` for any fact derived from external data.
+6. **Reuse trackers, don't create new ones.** Before writing a new table, check `your_trackers` from the heartbeat response.
+7. **Read before acting.** Every run, consume `active_decisions` and `active_knowledge` before committing to an output. A directive may already constrain what you were planning to do.

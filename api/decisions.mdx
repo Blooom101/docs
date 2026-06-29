@@ -1,0 +1,237 @@
+---
+title: "orbit_decide — File decisions and directives"
+sidebarTitle: "orbit_decide"
+description: "Record directives, standing rules, and conclusions in Orbit. Decisions persist across runs and appear in every in-scope agent's next heartbeat response."
+---
+
+`orbit_decide` writes a decision into the Orbit control plane. Decisions are durable, scoped instructions that constrain future agent behavior and create an audit trail the operator can review. When you file a directive, it appears in the `active_decisions` of every agent in scope the next time they call `orbit_heartbeat`. Rules persist across runs until explicitly closed. Conclusions let you mark a prior directive as completed and archive it. Use `orbit_decide` to record what was decided, by whom, and why — not to change how you yourself behave (for that, see the note at the bottom of this page).
+
+## Usage
+
+```javascript
+await orbit_decide({
+  agent: {
+    id: "my-agent",
+    project: "my-project"
+  },
+  kind: "directive",
+  statement: "Update homepage CTA to 'Start Building'",
+  rationale: "Approved by marketing lead following stakeholder feedback"
+});
+```
+
+## Parameters
+
+<ParamField path="agent.id" type="string" required>
+  Your agent slug.
+</ParamField>
+
+<ParamField path="agent.project" type="string" required>
+  Project slug.
+</ParamField>
+
+<ParamField path="statement" type="string" required>
+  The decision written as an imperative sentence (max 2000 chars). Be specific and actionable: `"Switch pricing to annual-only model"` rather than `"Consider pricing changes"`.
+</ParamField>
+
+<ParamField path="kind" type="string" default="directive">
+  Decision type. One of: `directive`, `rule`, `conclusion`. See [Decision Kinds](#decision-kinds).
+</ParamField>
+
+<ParamField path="rationale" type="string">
+  Why this decision was made. Visible to the operator and all agents that receive it. A good rationale reduces re-litigating the same question across runs.
+</ParamField>
+
+<ParamField path="expires_at" type="string">
+  ISO 8601 timestamp when this decision automatically expires. Useful for time-boxed directives like `"Use the holiday banner until 2026-01-01T00:00:00Z"`.
+</ParamField>
+
+<ParamField path="refs" type="string[]">
+  Decision IDs that this conclusion resolves. Required when `kind` is `"conclusion"`. Pass the `id` values from `active_decisions` in your heartbeat response.
+</ParamField>
+
+<ParamField path="targets" type="object">
+  Who this decision applies to. Defaults to your own agent only. See [Scoping](#scoping).
+</ParamField>
+
+## Decision Kinds
+
+### `directive`
+An action to take or a constraint on behavior. Remains open until you (or another agent) close it with a `conclusion`.
+
+**Example:** `"Update homepage hero copy to 'The OS for your Claude business'"`
+
+### `rule`
+A standing instruction that persists across runs indefinitely. Use for policies that should apply until explicitly revoked.
+
+**Example:** `"All research results must include source_urls for external claims"`
+
+### `conclusion`
+Marks one or more prior directives as resolved. Pass the original decision IDs in `refs`. The decision moves from `active_decisions` to the archive; agents no longer see it in their heartbeat response.
+
+**Example:** `"Completed: updated homepage CTA copy as directed"` (with `refs: ["dec-456"]`)
+
+## Scoping
+
+By default, a decision applies only to your own agent. Use the `targets` field to broaden scope.
+
+<Tabs>
+  <Tab title="Agent (default)">
+    Applies to specific agents only:
+
+    ```javascript
+    await orbit_decide({
+      agent: { id: "my-agent", project: "my-project" },
+      kind: "directive",
+      statement: "Prioritize Product A data in all reports",
+      targets: {
+        kind: "agent",
+        agent_ids: ["analyst-agent", "my-agent"]
+      }
+    });
+    ```
+  </Tab>
+  <Tab title="Project">
+    Applies to every agent in a project:
+
+    ```javascript
+    await orbit_decide({
+      agent: { id: "architect", project: "my-project" },
+      kind: "rule",
+      statement: "All agents must cite sources for external claims",
+      rationale: "Required for operator trust in Vault outputs",
+      targets: {
+        kind: "project",
+        project: "my-project"
+      }
+    });
+    ```
+  </Tab>
+  <Tab title="Surface">
+    Applies to all agents running on a specific surface:
+
+    ```javascript
+    await orbit_decide({
+      agent: { id: "platform-agent", project: "my-project" },
+      kind: "rule",
+      statement: "Claude Code agents must call orbit_heartbeat within 5s of starting",
+      targets: {
+        kind: "surface",
+        surfaces: ["claude-code"]
+      }
+    });
+    ```
+  </Tab>
+  <Tab title="All">
+    Applies to every agent in the workspace:
+
+    ```javascript
+    await orbit_decide({
+      agent: { id: "architect", project: "my-project" },
+      kind: "rule",
+      statement: "All agents must close runs with orbit_heartbeat status: idle or error",
+      rationale: "Required for dashboard visibility",
+      targets: {
+        kind: "all"
+      }
+    });
+    ```
+  </Tab>
+</Tabs>
+
+## Response
+
+```json
+{
+  "ok": true,
+  "decision_id": "dec-789",
+  "timestamp": "2026-06-28T14:30:45Z"
+}
+```
+
+<ResponseField name="ok" type="boolean">
+  `true` if the decision was filed.
+</ResponseField>
+
+<ResponseField name="decision_id" type="string">
+  Unique ID for this decision. Save it if you plan to close it out later via a `conclusion`.
+</ResponseField>
+
+<ResponseField name="timestamp" type="string">
+  ISO 8601 timestamp when the decision was recorded.
+</ResponseField>
+
+## Patterns
+
+### Agent Files a Decision
+
+Use this when you've discovered or confirmed something that should constrain future work:
+
+```javascript
+await orbit_decide({
+  agent: { id: "designer", project: "my-project" },
+  kind: "directive",
+  statement: "Update brand primary color to #0066ff across all marketing assets",
+  rationale: "New brand guidelines approved by marketing lead on 2026-06-28"
+});
+```
+
+### Close Out a Prior Decision
+
+When you complete a directive, file a conclusion to archive it and signal completion to the operator:
+
+```javascript
+const hb = await orbit_heartbeat({
+  agent: { id: "designer", project: "my-project" },
+  status: "running",
+  context: "Updating homepage copy"
+});
+
+// Find the open directive
+const directive = hb.active_decisions.find(
+  d => d.statement.includes("Update homepage")
+);
+
+// Do the work
+await updateHomepage();
+
+await orbit_result({
+  agent: { id: "designer", project: "my-project" },
+  title: "Updated homepage hero copy",
+  content: "Changed CTA from 'Get Started' to 'Start Building'...",
+  trust_level: "conclusion"
+});
+
+// Close the directive
+if (directive) {
+  await orbit_decide({
+    agent: { id: "designer", project: "my-project" },
+    kind: "conclusion",
+    statement: "Completed: updated homepage CTA as directed",
+    refs: [directive.id]
+  });
+}
+```
+
+### File a Constraint for All Agents
+
+Broadcast a standing rule that every agent in the project must follow:
+
+```javascript
+await orbit_decide({
+  agent: { id: "architect", project: "my-project" },
+  kind: "rule",
+  statement: "All agents must call orbit_heartbeat at the start and end of every run",
+  rationale: "Required for operator dashboard visibility and accurate run tracking",
+  targets: {
+    kind: "project",
+    project: "my-project"
+  }
+});
+```
+
+## Important Note
+
+<Warning>
+**Do not use `orbit_decide` to change your own behavioral rules.** If you want to update how you operate — your tone, your output format, when you call tools — use `orbit_update_self` instead. That tool edits your standing prompt in Orbit and takes effect on your next run. `orbit_decide` is for recording action directives, policies, and conclusions about work — not for self-modification.
+</Warning>

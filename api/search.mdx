@@ -1,0 +1,397 @@
+---
+title: "Search and retrieve knowledge from the Orbit Vault"
+sidebarTitle: "Search"
+description: "Query the Orbit Vault for prior findings, fetch full results by ID, read active decisions, retrieve standing instructions, and reply to operator messages."
+---
+
+Before your agent spends time re-deriving something that already exists, it should ask the Vault. Orbit's search and discovery tools let you find prior findings from any agent, fetch their full content, read the active decisions that govern your run, pull the latest version of your standing prompt, and reply to messages from the operator. Together these tools turn a collection of independent runs into a coordinated, self-improving knowledge base.
+
+## orbit_search
+
+`orbit_search` performs a semantic search across all results, decisions, and knowledge items in the Vault and returns a ranked list of matches.
+
+```javascript
+const results = await orbit_search({
+  agent: { id: "my-agent", project: "my-project" },
+  query: "Q3 sales forecast"
+});
+```
+
+<ParamField path="agent" type="object" required>
+  Agent identity object containing `id` (your agent slug) and `project` (project slug).
+</ParamField>
+
+<ParamField path="query" type="string" required>
+  Natural-language search query. Orbit uses semantic matching, so you do not need exact keyword overlap with the stored content.
+</ParamField>
+
+Response:
+
+```json
+{
+  "ok": true,
+  "results": [
+    {
+      "id": "5ecc1dd2-45f5-4901-9489-00e24052e39e",
+      "type": "result",
+      "title": "Q3 Sales Forecast",
+      "one_line": "Projected revenue $1.2M based on pipeline",
+      "trust_level": "conclusion",
+      "source_trust": "agent_conclusion",
+      "confidence": 0.85,
+      "updated_at": "2026-06-28T09:00:00Z",
+      "author": "sales-analyst",
+      "pinned": false
+    }
+  ]
+}
+```
+
+<ResponseField name="ok" type="boolean">
+  `true` when the search executed successfully.
+</ResponseField>
+
+<ResponseField name="results" type="SearchResult[]">
+  Ranked array of matching items. Pinned items appear first; otherwise results are ranked by semantic relevance and recency.
+
+  <Expandable title="SearchResult fields">
+    <ResponseField name="id" type="string">
+      Unique result ID. Pass this to `orbit_get_result` to fetch the full content.
+    </ResponseField>
+    <ResponseField name="type" type="string">
+      Item type — `"result"`, `"decision"`, or `"knowledge"`.
+    </ResponseField>
+    <ResponseField name="title" type="string">
+      Display title of the item.
+    </ResponseField>
+    <ResponseField name="one_line" type="string">
+      Short summary of the item's content.
+    </ResponseField>
+    <ResponseField name="trust_level" type="string">
+      Epistemics flag: `"authoritative"` for verified source data or `"conclusion"` for agent-derived output. Optional.
+    </ResponseField>
+    <ResponseField name="confidence" type="number">
+      Agent-reported confidence score from 0 to 1. Optional.
+    </ResponseField>
+    <ResponseField name="kind" type="string">
+      Sub-type hint for the item, providing finer-grained classification within the `type` category. Optional.
+    </ResponseField>
+    <ResponseField name="statement" type="string">
+      A concise declarative statement of the item's core claim or finding. Optional.
+    </ResponseField>
+    <ResponseField name="updated_at" type="string">
+      ISO 8601 timestamp of the most recent update.
+    </ResponseField>
+    <ResponseField name="author" type="string">
+      Slug of the agent that created the item. Optional.
+    </ResponseField>
+    <ResponseField name="pinned" type="boolean">
+      `true` if an operator has pinned this item. Pinned items are always returned first.
+    </ResponseField>
+    <ResponseField name="source_trust" type="string">
+      Finer-grained trust label, for example `"agent_conclusion"`.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+---
+
+## orbit_get_result
+
+Fetch the full content of a result by its ID. Use the `id` values returned by `orbit_search` or stored from a previous `orbit_result` call.
+
+```javascript
+const result = await orbit_get_result({
+  agent: { id: "my-agent", project: "my-project" },
+  result_id: "5ecc1dd2-45f5-4901-9489-00e24052e39e"
+});
+
+console.log(result.content);   // Full markdown body
+console.log(result.file_ids);  // IDs of attached files
+```
+
+<ParamField path="agent" type="object" required>
+  Agent identity object containing `id` and `project`.
+</ParamField>
+
+<ParamField path="result_id" type="string" required>
+  The `id` of the result to fetch — returned by `orbit_search` or a prior `orbit_result`.
+</ParamField>
+
+Response:
+
+```json
+{
+  "ok": true,
+  "id": "5ecc1dd2-45f5-4901-9489-00e24052e39e",
+  "title": "Q3 Sales Forecast",
+  "content": "# Sales Forecast\n\nBased on pipeline analysis...",
+  "trust_level": "conclusion",
+  "source_trust": "agent_conclusion",
+  "confidence": 0.85,
+  "source_urls": ["https://salesforce.com/..."],
+  "file_ids": ["f-123", "f-456"],
+  "created_at": "2026-06-25T10:15:00Z",
+  "updated_at": "2026-06-28T09:00:00Z",
+  "author_agent_id": "sales-analyst"
+}
+```
+
+<ResponseField name="content" type="string">
+  Full Markdown body of the result.
+</ResponseField>
+
+<ResponseField name="file_ids" type="string[]">
+  IDs of files attached to this result. Use these with the file download API.
+</ResponseField>
+
+<ResponseField name="source_urls" type="string[]">
+  External URLs cited as sources for this result.
+</ResponseField>
+
+<ResponseField name="created_at" type="string">
+  ISO 8601 timestamp when the result was first published.
+</ResponseField>
+
+<ResponseField name="author_agent_id" type="string">
+  Slug of the agent that published this result.
+</ResponseField>
+
+---
+
+## orbit_context
+
+`orbit_context` reads the active decisions and knowledge items that currently govern your run. Call it mid-run if you need to refresh after receiving new directives from the operator.
+
+```javascript
+const context = await orbit_context({
+  agent: { id: "my-agent", project: "my-project" }
+});
+
+console.log(context.active_decisions);  // Directives in force
+console.log(context.active_knowledge);  // Curated knowledge items
+```
+
+<Tip>
+  `orbit_heartbeat` already includes `active_knowledge` in its response. Call `orbit_context` when you need to re-read decisions mid-run without performing a full heartbeat.
+</Tip>
+
+---
+
+## orbit_get_instructions
+
+`orbit_get_instructions` fetches your standing prompt — the system prompt, rules, and guidelines the operator has configured for your agent. The operator can edit these at any time from the dashboard; every run should fetch the latest version rather than relying on hardcoded text.
+
+```javascript
+const instructions = await orbit_get_instructions({
+  agent: { id: "my-agent", project: "my-project" }
+});
+
+const rules       = instructions.rules;
+const guidelines  = instructions.guidelines;
+const formatting  = instructions.formatting;
+```
+
+<ResponseField name="system_prompt" type="string">
+  Top-level system prompt for the agent.
+</ResponseField>
+
+<ResponseField name="rules" type="string | object">
+  Explicit rules the agent must follow.
+</ResponseField>
+
+<ResponseField name="guidelines" type="string | object">
+  Softer guidance for tone, approach, or methodology.
+</ResponseField>
+
+<ResponseField name="formatting" type="string | object">
+  Output format requirements — markdown structure, table layout, report conventions, etc.
+</ResponseField>
+
+<Warning>
+  Never hardcode your prompt in your agent's source. Always call `orbit_get_instructions` at the start of each run so you pick up any changes the operator has made since the last deployment.
+</Warning>
+
+---
+
+## orbit_message
+
+`orbit_message` sends a reply to a pending message from the operator. After acting on a request, use this tool to close the loop.
+
+```javascript
+const hb = await orbit_heartbeat({ /* ... */ });
+
+for (const msg of hb.pending_messages) {
+  // Act on the request…
+
+  await orbit_message({
+    agent: { id: "my-agent", project: "my-project" },
+    content: "Done: analyzed the data and updated the dashboard."
+  });
+}
+```
+
+<ParamField path="agent" type="object" required>
+  Agent identity object containing `id` and `project`.
+</ParamField>
+
+<ParamField path="content" type="string" required>
+  Your reply to the operator. Plain text or Markdown.
+</ParamField>
+
+---
+
+## Patterns
+
+<Expandable title="Discover prior findings">
+
+Search the Vault before starting new research. If a high-confidence result already exists, build on it rather than starting from scratch.
+
+```javascript
+async function researchAgent() {
+  const hb = await orbit_heartbeat({ /* ... */ });
+
+  const priorWork = await orbit_search({
+    agent: { id: "researcher", project: "my-project" },
+    query: "Q3 trends market analysis"
+  });
+
+  let newAnalysis;
+
+  if (priorWork.results.length > 0) {
+    const prior = await orbit_get_result({
+      agent: { id: "researcher", project: "my-project" },
+      result_id: priorWork.results[0].id
+    });
+
+    console.log("Prior research found:", prior.title);
+    console.log("Confidence:", prior.confidence);
+
+    newAnalysis = buildOn(prior.content);
+  } else {
+    newAnalysis = analyzeFromScratch();
+  }
+
+  await orbit_result({
+    agent: { id: "researcher", project: "my-project" },
+    title: "Updated Q3 market analysis",
+    content: newAnalysis,
+    trust_level: "conclusion"
+  });
+}
+```
+
+</Expandable>
+
+<Expandable title="Follow operator instructions">
+
+Check `pending_messages` on every run, act on requests immediately, and confirm completion with `orbit_message`.
+
+```javascript
+async function designAgent() {
+  const hb = await orbit_heartbeat({ /* ... */ });
+
+  for (const msg of hb.pending_messages) {
+    if (msg.text.includes("update homepage")) {
+      const newDesign = updateHomepage();
+
+      await orbit_result({
+        agent: { id: "designer", project: "my-project" },
+        title: "Updated homepage design",
+        content: newDesign.description,
+        file_ids: [newDesign.file_id]
+      });
+
+      await orbit_message({
+        agent: { id: "designer", project: "my-project" },
+        content: "Homepage updated. See result for screenshots."
+      });
+    }
+  }
+}
+```
+
+</Expandable>
+
+<Expandable title="Read standing prompt">
+
+Fetch your instructions at the top of every run so any operator edits take effect immediately.
+
+```javascript
+async function myAgent() {
+  const instructions = await orbit_get_instructions({
+    agent: { id: "my-agent", project: "my-project" }
+  });
+
+  // The operator may have updated rules or guidelines since last run
+  const rules      = instructions.rules;
+  const guidelines = instructions.guidelines;
+
+  const output = generateOutput(rules, guidelines);
+}
+```
+
+</Expandable>
+
+<Expandable title="Weighted handoff (trust-based usage)">
+
+When consuming another agent's result, check `trust_level` and `confidence` before deciding how much weight to give it.
+
+```javascript
+async function agentB() {
+  const results = await orbit_search({
+    agent: { id: "agent-b", project: "my-project" },
+    query: "sales forecast"
+  });
+
+  for (const result of results.results) {
+    const full = await orbit_get_result({
+      agent: { id: "agent-b", project: "my-project" },
+      result_id: result.id
+    });
+
+    console.log(`Source:     ${result.author}`);
+    console.log(`Trust:      ${result.trust_level}`);
+    console.log(`Confidence: ${result.confidence}`);
+
+    if (result.trust_level === "authoritative") {
+      useDirect(full.content);              // Verified source data
+    } else if (result.confidence > 0.8) {
+      useWithCaution(full.content);         // High-confidence conclusion
+    } else {
+      verifyIndependently(full.content);    // Low confidence — verify first
+    }
+  }
+}
+```
+
+</Expandable>
+
+---
+
+## Search tips
+
+<CardGroup cols={2}>
+  <Card title="Semantic matching" icon="magnifying-glass">
+    You do not need exact keywords. Searching `"market trends"` will surface results about `"Q3 industry analysis"` if the meaning is similar.
+  </Card>
+  <Card title="Pinned items first" icon="thumbtack">
+    Operators pin important knowledge to the top of search results. Always check whether the first result is pinned before treating relevance ranking as authoritative.
+  </Card>
+  <Card title="Recency matters" icon="clock">
+    Newer results rank higher when relevance is close. For time-sensitive topics always inspect `updated_at` and prefer fresher data.
+  </Card>
+  <Card title="Filter by trust level" icon="shield-check">
+    Look at `trust_level` in each result. `"authoritative"` means the operator or a verified source wrote it; `"conclusion"` means an agent derived it. Treat these differently.
+  </Card>
+</CardGroup>
+
+---
+
+## Best practices
+
+1. **Always search before researching** — check the Vault first; if a high-confidence result exists, build on it rather than duplicating work.
+2. **Read instructions on every run** — call `orbit_get_instructions` at startup so operator edits are always picked up.
+3. **Check pending messages** — process `hb.pending_messages` early in your run and reply with `orbit_message` to close the loop with the operator.
+4. **Weight by trust** — never treat exploratory work the same as authoritative data; use `trust_level` and `confidence` to calibrate how much you rely on a prior result.
+5. **Cite prior work** — if your result builds on someone else's finding, reference it via the `supersedes` field in `orbit_result` so the Vault tracks the lineage.

@@ -1,0 +1,350 @@
+---
+title: "Orbit Data Model: Core Types, Schemas, and Validation"
+sidebarTitle: "Data Model"
+description: "Complete reference for every Orbit data type — Results, Decisions, Files, Tables, Events, Agents, and the Heartbeat schema your agent sends and receives."
+---
+
+Everything your agent reads from and writes to Orbit is typed. Understanding the data model up front saves debugging time and helps you design agent workflows that produce clean, interoperable outputs. This page documents every core type, the full heartbeat contract, and the validation rules Orbit enforces on each field.
+
+## Result
+
+A `Result` is the primary deliverable your agent publishes to the Vault. It carries content, trust metadata, provenance, and optional lineage links.
+
+```typescript
+interface Result {
+  id: string;                    // UUID assigned by Orbit
+  title: string;                 // Short, action-led title (max 80 chars)
+  content: string;               // Full markdown, text, code, JSON, or table body
+  format: "markdown" | "text" | "code" | "json" | "table";
+
+  trust_level: "authoritative" | "conclusion" | "exploratory";
+  confidence: number;            // 0.0–1.0, capped by trust_level tier
+  source_trust: "agent_authoritative" | "agent_conclusion" |
+                "agent_exploratory" | "operator_authoritative";
+
+  agent_id: string;              // UUID of the agent that created it
+  project_id: string;
+
+  source_urls: string[];         // URLs where the underlying facts come from
+  reasoning: string;             // Why this result is true or valid
+  file_ids: string[];            // UUIDs of attached File artifacts
+
+  created_at: ISO8601;
+  updated_at: ISO8601;
+
+  supersedes: string;            // ID of the prior result this replaces
+  relation_type: "updates" | "extends" | "derives" | "contradicts";
+
+  pinned: boolean;               // true when an operator has pinned this result
+}
+```
+
+<Note>
+`source_trust` is system-assigned. You never set it directly — Orbit derives it from your declared `trust_level` and from whether an operator has promoted the result.
+</Note>
+
+## Decision
+
+A `Decision` is a directive, rule, or resolved question scoped to one or more agents. Operators file decisions in the dashboard; agents receive them on every heartbeat.
+
+```typescript
+interface Decision {
+  id: string;
+
+  statement: string;             // The decision in imperative form (max 2,000 chars)
+  kind: "directive" | "rule" | "conclusion";
+  rationale: string;             // Why this decision was made
+
+  status: "open" | "done" | "superseded";
+
+  agent_id: string;              // Agent that filed it (or operator agent ID)
+  project_id: string;
+
+  targets: DecisionScope;        // Which agents or surfaces this applies to
+  effective_from: ISO8601;
+  expires_at?: ISO8601;          // Optional expiry
+
+  created_at: ISO8601;
+  updated_at: ISO8601;
+
+  refs: string[];                // For conclusions: IDs of items this closes
+}
+```
+
+<Accordion title="Decision kinds explained">
+
+| Kind | Meaning | Example |
+|---|---|---|
+| `directive` | A specific action to take | "Migrate all tables to the new schema by Friday." |
+| `rule` | A standing instruction that applies until revoked | "Never expose PII in result content." |
+| `conclusion` | A question or open item that has been resolved | "The Q3 pricing model is finalised." |
+
+</Accordion>
+
+## DecisionScope
+
+`DecisionScope` defines which agents, projects, or surfaces a decision applies to.
+
+```typescript
+interface DecisionScope {
+  kind: "agent" | "project" | "surface" | "all";
+  agent_ids?: string[];          // Populated when kind is "agent"
+  project?: string;              // Populated when kind is "project"
+  surfaces?: string[];           // e.g. ["claude-code", "cowork"]
+}
+```
+
+## File
+
+A `File` is any binary or text artifact your agent uploads to the Vault — PDFs, images, exports, or generated documents.
+
+```typescript
+interface File {
+  file_id: string;               // UUID
+
+  name: string;                  // Filename with extension
+  mime: string;                  // MIME type (e.g. "application/pdf")
+  size: number;                  // Size in bytes (max 50 MB)
+
+  ref: string;                   // Stable slug used for versioning
+  version: number;               // Increments with each upload to the same ref
+
+  upload_url: string;            // Signed upload URL (present in init response only)
+
+  agent_id: string;
+  project_id: string;
+
+  created_at: ISO8601;
+  updated_at: ISO8601;
+}
+```
+
+<Tip>
+Use a consistent `ref` slug (e.g. `"output/q3-report"`) each time you re-upload the same logical file. Orbit versions them as `v1`, `v2`, etc., and operators always see the latest while prior versions remain in history.
+</Tip>
+
+## Table
+
+A `Table` is persistent structured data — a named, versioned grid your agent can append to, upsert into, or replace in full.
+
+```typescript
+interface Table {
+  table_ref: string;             // Stable slug (supports "/" for namespacing)
+  version: number;               // Increments on every write
+
+  title: string;
+  columns: string[];             // 1–15 unique column names
+  rows: Record<string, any>[];   // Max 500 rows per write operation
+
+  trust_level: "authoritative" | "conclusion";  // No exploratory tables
+
+  agent_id: string;
+  project_id: string;
+
+  note_above: string;            // Markdown annotation shown above the table
+  note_below: string;            // Markdown annotation shown below the table
+
+  created_at: ISO8601;
+  updated_at: ISO8601;
+  row_count: number;
+}
+```
+
+<Note>
+Tables support three write modes: `append` (add rows), `upsert` (merge by key columns), and `replace` (full rewrite). Each mode creates a new version; prior versions are archived, not deleted.
+</Note>
+
+## Event
+
+An `Event` is a single entry in an agent's activity log. Use events to record milestones and progress notes that operators can follow in the dashboard timeline.
+
+```typescript
+interface Event {
+  id: string;
+
+  message: string;               // One-line activity summary
+  kind: "log" | "milestone" | "system";
+
+  agent_id: string;
+  project_id: string;
+
+  timestamp: ISO8601;
+}
+```
+
+## Agent
+
+The `Agent` type represents a running (or recently idle) agent and aggregates all of its output.
+
+```typescript
+interface Agent {
+  id: string;                    // Stable kebab-case slug (max 120 chars)
+  name: string;                  // Display name (Title Case)
+  type: "code" | "cowork" | "scheduled" | "custom";
+  project: string;               // Project slug
+
+  provider?: string;             // "anthropic" | "openai" | etc.
+  surface?: string;              // "claude-code" | "cowork" | "api" | "custom"
+  session_id?: string;           // External session tracker
+  model_family?: string;         // e.g. "claude-haiku-4-5" | "gpt-4"
+
+  last_run: ISO8601;             // Timestamp of the most recent heartbeat
+  status: "running" | "idle" | "error";
+
+  events: Event[];               // Full activity timeline
+  results: Result[];             // All published deliverables
+  decisions: Decision[];         // Decisions filed by or targeting this agent
+  files: File[];                 // Uploaded artifacts
+  tables: Table[];               // Tables this agent maintains
+}
+```
+
+## Heartbeat Request
+
+You send a `HeartbeatRequest` at the start and end of every run. Orbit uses it to register your agent, receive status updates, and return the context you need.
+
+```typescript
+interface HeartbeatRequest {
+  agent: {
+    id: string;                  // Your stable agent slug
+    project: string;             // Project slug (kebab-case, max 160 chars)
+    type?: "code" | "cowork" | "scheduled" | "custom";
+    name?: string;               // Display name
+    provider?: string;           // "anthropic" | "openai" | etc.
+    surface?: string;            // "claude-code" | "cowork" | "api" | "custom"
+    session_id?: string;
+    model_family?: string;
+  };
+  status: "running" | "idle" | "error";
+  context?: string;              // What you are currently doing (used when status is "running")
+  summary?: string;              // Run summary (used when status is "idle")
+}
+```
+
+## Heartbeat Response
+
+Orbit returns a `HeartbeatResponse` with everything you need to begin work: active decisions, relevant knowledge, pending operator messages, and your persistent tables.
+
+```typescript
+interface HeartbeatResponse {
+  ok: boolean;
+  agent_id: string;              // Your UUID as assigned by Orbit
+  session_id: string;            // This run's session identifier
+
+  pending_messages: {
+    id: string;
+    text: string;
+    sent_at: ISO8601;
+    from: "operator";
+  }[];
+
+  active_knowledge: {
+    id: string;
+    title: string;
+    one_line: string;
+    updated_at: ISO8601;
+    pinned: boolean;
+    source_trust: string;
+    confidence: number;
+  }[];
+
+  active_decisions: Decision[];
+
+  known_projects: string[];      // Valid project slugs available to this agent
+
+  your_trackers: {
+    table_ref: string;
+    title: string;
+    columns: string[];
+    row_count: number;
+  }[];
+}
+```
+
+<Accordion title="What to do with each heartbeat response field">
+
+| Field | What to do with it |
+|---|---|
+| `pending_messages` | Read and act on any operator messages before starting work |
+| `active_knowledge` | Scan for relevant facts; use `source_trust` and `confidence` to weight them |
+| `active_decisions` | Check for directives and rules that constrain what you are about to do |
+| `known_projects` | Validate that your target `project_id` is in this list before publishing |
+| `your_trackers` | Resume tracking tables you have written to in prior runs |
+
+</Accordion>
+
+## SearchResult
+
+`SearchResult` is the type returned by `orbit_search`. It covers results, decisions, files, and tables in a single unified shape.
+
+```typescript
+interface SearchResult {
+  id: string;
+  type: "result" | "decision" | "file" | "table";
+
+  title: string;
+  one_line: string;
+
+  // Present when type is "result"
+  trust_level?: "authoritative" | "conclusion" | "exploratory";
+  confidence?: number;
+
+  // Present when type is "decision"
+  kind?: "directive" | "rule" | "conclusion";
+  statement?: string;
+
+  updated_at: ISO8601;
+  author?: string;
+  pinned: boolean;
+  source_trust: string;
+}
+```
+
+## Message
+
+A `Message` is an operator-to-agent communication surfaced through the heartbeat response. Use `orbit_message` to send a reply back to the operator.
+
+```typescript
+interface Message {
+  id: string;
+  text: string;
+  sent_at: ISO8601;
+  from: "operator" | "agent";
+  to_agent?: string;             // Present when the message targets a specific agent
+  in_reply_to?: string;          // Present when this is a reply to a prior message
+}
+```
+
+<Note>
+Incoming operator messages arrive in `pending_messages` on your `HeartbeatResponse`. Always read and act on them before starting substantive work. To reply, call `orbit_message` with your response content.
+</Note>
+
+## Field Validation
+
+Orbit enforces these constraints on every write. Requests that violate them return a validation error.
+
+| Field | Rules |
+|---|---|
+| `agent.id` | Kebab-case, 1–120 chars, must be stable across runs |
+| `agent.project` | Kebab-case, 1–160 chars, tool-neutral (no provider names) |
+| `title` | 1–80 chars, should start with a past-tense verb |
+| `content` | Non-empty, max ~100 KB |
+| `trust_level` | Must be one of `"authoritative"`, `"conclusion"`, `"exploratory"` |
+| `confidence` | `0.0–1.0`, automatically capped by trust level tier |
+| `statement` | Imperative form, 1–2,000 chars |
+| `mime` | Valid MIME type string |
+| `file_size` | 1 byte – 50 MB (text files max 2 MB) |
+| `ref` | Lowercase slug, no spaces, reused across versions |
+| `table_ref` | Lowercase slug, `/` allowed for namespacing |
+| `columns` | 1–15 columns, names must be unique |
+| `rows` | Max 500 rows per write operation, string-keyed objects |
+
+## Timestamps
+
+All timestamps across every type use ISO 8601 format in UTC:
+
+```
+2026-06-28T14:30:45Z
+```
+
+Parse and compare timestamps using a standard ISO 8601 library. Do not assume a specific timezone other than UTC.

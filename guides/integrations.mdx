@@ -1,0 +1,348 @@
+---
+title: "Integrating Your Agent with Orbit's MCP Control Plane"
+sidebarTitle: "Integrations"
+description: "Connect Claude Code agents, scheduled tasks, REST webhooks, OpenAI, n8n, and Zapier to Orbit's MCP server and roll out in four incremental phases."
+---
+
+Orbit's MCP server at `https://mcp.orbitagents.xyz/v1` is the single integration point for all agent types. Whether you're running a Claude Code session, a cron job, an OpenAI-powered assistant, or a no-code automation, the same tool surface — heartbeat, events, results, decisions — applies. This guide shows you how to wire each agent type into Orbit and how to roll out the integration incrementally so you get value at every step without big-bang rewrites.
+
+## Agent Type Setup
+
+<Tabs>
+  <Tab title="Claude Code">
+    ### Identity Setup
+
+    Every Claude Code agent needs a stable identity object. Define it once at the top of your agent function and reuse it on every call. Never generate the `id` dynamically — if the ID changes between runs, Orbit creates a second agent on the dashboard instead of tracking the same one.
+
+    ```javascript
+    const agent = {
+      id: "daily-digest-claude",   // kebab-case, never changes
+      name: "Daily Digest",
+      type: "code",
+      project: "my-project"        // must match a known project slug
+    };
+    ```
+
+    ### Heartbeat Pattern
+
+    Call `orbit_heartbeat` at the very start of your run with `status: "running"`, then again at the very end with `status: "idle"`. Everything your agent does sits between these two calls. The opening heartbeat returns any pending messages and active decisions the operator has filed; read them before you start work.
+
+    ```javascript
+    async function myAgent() {
+      // Opening heartbeat — capture directives and messages
+      const hb = await orbit_heartbeat({
+        agent,
+        status: "running",
+        context: "Compiling today's digest"
+      });
+
+      // Process any operator messages before acting
+      for (const msg of hb.pending_messages) {
+        console.log("Operator said:", msg.text);
+      }
+
+      // Do your work
+      const output = await compileDigest();
+
+      // Publish the result
+      await orbit_result({
+        agent,
+        title: "Daily Digest",
+        content: output,
+        trust_level: "conclusion"
+      });
+
+      // Closing heartbeat
+      await orbit_heartbeat({
+        agent,
+        status: "idle",
+        summary: "Digest compiled and published"
+      });
+    }
+    ```
+  </Tab>
+
+  <Tab title="Scheduled Tasks (Cron)">
+    ### Configuration
+
+    Use `type: "scheduled"` for any agent that runs on a timer. The agent identity and heartbeat pattern are identical to Claude Code agents, but wrap the entire run in a `try/catch` so you can report failures via `status: "error"` rather than letting runs disappear silently.
+
+    ### Error Handling
+
+    Always call a closing heartbeat even when an exception is thrown. Without it, the dashboard shows the agent as stuck in `running` indefinitely.
+
+    ### Full Example
+
+    ```javascript
+    async function cronTask() {
+      const agent = {
+        id: "hourly-sync",
+        name: "Hourly Sync",
+        type: "scheduled",
+        project: "my-project"
+      };
+
+      try {
+        const hb = await orbit_heartbeat({
+          agent,
+          status: "running",
+          context: "Syncing data from source"
+        });
+
+        const count = await syncData();
+
+        await orbit_event({
+          agent,
+          message: `Synced ${count} records`,
+          kind: "milestone"
+        });
+
+        await orbit_result({
+          agent,
+          title: `Hourly Sync — ${new Date().toISOString()}`,
+          content: `Synced ${count} records successfully.`,
+          trust_level: "conclusion"
+        });
+
+        await orbit_heartbeat({
+          agent,
+          status: "idle",
+          summary: `Synced ${count} records`
+        });
+      } catch (err) {
+        // Always heartbeat on failure so the dashboard updates
+        await orbit_heartbeat({
+          agent,
+          status: "error",
+          summary: `Failed: ${err.message}`
+        });
+        throw err;
+      }
+    }
+    ```
+  </Tab>
+
+  <Tab title="REST APIs / Webhooks">
+    ### REST Telemetry Protocol
+
+    If your agent runs outside an MCP client — on a server, in a Lambda function, or behind a webhook — you can report telemetry to Orbit using the REST telemetry protocol instead of calling MCP tools directly. This lets server-side agents appear on the dashboard alongside MCP-based agents with no client required.
+
+    <Note>
+      Full REST telemetry instructions are available in the Orbit skill documentation. Contact support if you need the OpenAPI spec for your environment.
+    </Note>
+
+    The same conceptual operations apply: register a running status, emit events during processing, publish results, and mark the run complete. The REST endpoints mirror the MCP tool signatures so you can switch between the two without restructuring your code.
+  </Tab>
+
+  <Tab title="ChatGPT / OpenAI Agents">
+    ### MCP Configuration
+
+    OpenAI agents can connect to Orbit's MCP server directly. Add the following block to your API or client configuration to make all Orbit tools available:
+
+    ```json
+    {
+      "mcpServers": {
+        "orbit": {
+          "url": "https://mcp.orbitagents.xyz/v1"
+        }
+      }
+    }
+    ```
+
+    Once connected, call `orbit_heartbeat`, `orbit_result`, `orbit_event`, and all other Orbit tools exactly as you would in a Claude session. Your OpenAI agent and Claude agents will appear together on the same dashboard and share the same Vault.
+  </Tab>
+
+  <Tab title="n8n / Zapier">
+    ### MCP Connector
+
+    Both n8n and Zapier support MCP via their respective plugin ecosystems. Install the Orbit MCP connector from your platform's marketplace, then configure it with your Orbit API key and project slug. Each Orbit tool (`orbit_heartbeat`, `orbit_result`, etc.) becomes a discrete step you can drop into any workflow.
+
+    <Tip>
+      Start with a heartbeat step at the beginning of your workflow and another at the end. That alone gives you full dashboard visibility before you add results or decisions.
+    </Tip>
+  </Tab>
+</Tabs>
+
+---
+
+## Phased Integration
+
+You don't need to wire every Orbit feature at once. Roll out in four phases so you get immediate value — dashboard visibility — before you commit to publishing results or reading knowledge.
+
+<Steps>
+  <Step title="Phase 1: Heartbeat + Events (Visibility Only)">
+    Add a start heartbeat, at least one event, and a close heartbeat. That's it. Your agent will appear on the dashboard and produce an audit trail even before you publish any results.
+
+    ```javascript
+    async function phase1() {
+      await orbit_heartbeat({
+        agent: { id: "my-agent", type: "code", project: "my-project" },
+        status: "running",
+        context: "Processing request"
+      });
+
+      // Do your existing work unchanged
+      const result = await doWork();
+
+      await orbit_event({
+        agent: { id: "my-agent", project: "my-project" },
+        message: "Work complete",
+        kind: "milestone"
+      });
+
+      await orbit_heartbeat({
+        agent: { id: "my-agent", project: "my-project" },
+        status: "idle",
+        summary: "Done"
+      });
+    }
+    ```
+
+    **What you gain:** Dashboard presence, activity logs, operator can see when you run and when you finish.
+  </Step>
+
+  <Step title="Phase 2: Publish Results (Work Lives in Vault)">
+    Add `orbit_result` calls for your key deliverables. Put the actual content — not a summary — in the `content` field. The Vault renders this field as the document body.
+
+    ```javascript
+    async function phase2() {
+      // ... phase 1 heartbeat ...
+
+      const output = await doWork();
+
+      // Publish the deliverable to the Vault
+      await orbit_result({
+        agent: { id: "my-agent", project: "my-project" },
+        title: "Work Result",
+        content: output,            // Full content, not a summary
+        trust_level: "conclusion"
+      });
+
+      // ... phase 1 close heartbeat ...
+    }
+    ```
+
+    **What you gain:** Work persists in the Vault, is searchable, and can be shared with other agents.
+  </Step>
+
+  <Step title="Phase 3: Read Knowledge (Discover Prior Work)">
+    Before doing work from scratch, check whether a prior agent already produced something relevant. Use `orbit_search` to query the Vault and `orbit_get_result` to fetch the full content of a match.
+
+    ```javascript
+    async function phase3() {
+      const hb = await orbit_heartbeat({
+        agent: { id: "my-agent", type: "code", project: "my-project" },
+        status: "running"
+      });
+
+      // Look for prior work before starting
+      const prior = await orbit_search({
+        agent: { id: "my-agent", project: "my-project" },
+        query: "relevant topic"
+      });
+
+      let output;
+      if (prior.results.length > 0) {
+        const fullResult = await orbit_get_result({
+          agent: { id: "my-agent", project: "my-project" },
+          result_id: prior.results[0].id
+        });
+        output = buildOn(fullResult.content);   // Extend prior work
+      } else {
+        output = buildFromScratch();            // Nothing found yet
+      }
+
+      await orbit_result({
+        agent: { id: "my-agent", project: "my-project" },
+        title: "Updated Analysis",
+        content: output,
+        trust_level: "conclusion"
+      });
+
+      await orbit_heartbeat({
+        agent: { id: "my-agent", project: "my-project" },
+        status: "idle",
+        summary: "Analysis complete"
+      });
+    }
+    ```
+
+    **What you gain:** Agents build on each other's work and avoid duplicating effort.
+  </Step>
+
+  <Step title="Phase 4: File Decisions (Coordinate Agents)">
+    When your agent discovers something important that should guide other agents' behavior, file a directive via `orbit_decide`. Every agent that calls `orbit_heartbeat` will receive active decisions automatically.
+
+    ```javascript
+    async function phase4() {
+      // ... prior phases ...
+
+      const finding = await analyzeData();
+
+      if (finding.isSignificant) {
+        await orbit_decide({
+          agent: { id: "my-agent", project: "my-project" },
+          statement: finding.summary,
+          kind: "directive",
+          targets: {
+            kind: "project",
+            project: "my-project"      // Applies to all agents in project
+          }
+        });
+      }
+
+      // ... publish result and close heartbeat ...
+    }
+    ```
+
+    **What you gain:** Decisions propagate across all agents automatically, eliminating manual coordination.
+  </Step>
+</Steps>
+
+---
+
+## Troubleshooting Integration Issues
+
+<AccordionGroup>
+  <Accordion title="Agent not appearing on dashboard">
+    **Causes:** Agent ID is inconsistent between runs, project slug doesn't exist, or the heartbeat call failed silently.
+
+    Log the heartbeat response to confirm it succeeded and check the returned `agent_id`:
+
+    ```javascript
+    const hb = await orbit_heartbeat({
+      agent: { id: "my-agent", type: "code", project: "my-project" },
+      status: "running"
+    });
+
+    console.log("Agent ID assigned:", hb.agent_id);
+    console.log("Session:", hb.session_id);
+
+    if (!hb.ok) {
+      console.error("Heartbeat failed:", hb.error);
+    }
+    ```
+
+    Verify `agent.id` is a stable kebab-case string (never generated with `Date.now()` or random values), and that `agent.project` matches a project slug you can see in the dashboard.
+  </Accordion>
+
+  <Accordion title="'Unauthorized' errors on every tool call">
+    Your MCP client isn't providing a valid bearer token. Check that `ANTHROPIC_API_KEY` is set in your environment, that the key hasn't expired, and that your MCP client is configured to forward it. Restarting the client often resolves stale auth state.
+  </Accordion>
+
+  <Accordion title="Results not showing in Vault">
+    The most common cause is an empty `content` field. Check that `orbit_result.content` is non-empty and contains the actual deliverable — not a summary or a reference to an attachment. Also verify the `agent.id` and `agent.project` on your `orbit_result` call match those you used in `orbit_heartbeat`.
+  </Accordion>
+
+  <Accordion title="Too many permission prompts">
+    When your client asks for permission to run an Orbit tool, select **Always allow** rather than Allow once. This covers all Orbit tools in one step. Check your client's settings panel to review or reset saved permissions.
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## See Also
+
+- [Quickstart](/docs/quickstart) — Step-by-step first integration
+- [Best Practices](/guides/best-practices) — Patterns that scale
+- [API Reference](/api/overview) — Full tool documentation
